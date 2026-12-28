@@ -204,7 +204,9 @@ above, after asking you. The setup step also adds the two allow rules described 
 missing, and [one](hooks/shorten.sh) asks Distill whether a command's output can
 be shortened. They send nothing anywhere and never approve a command. Without
 the program, or if you already ran `distill init claude`, the plugin leaves
-your commands alone.
+your commands alone. It also steps aside when a hook in your Claude Code
+settings, or in the project's, already rewrites commands. It can't see a hook
+that another plugin brings, so use only one plugin that rewrites commands.
 
 To remove everything, type `/distill:remove`, then `/plugin uninstall distill`.
 

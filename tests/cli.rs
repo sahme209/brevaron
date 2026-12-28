@@ -363,3 +363,76 @@ fn init_changes_nothing_when_the_hook_could_not_find_distill() {
     assert!(String::from_utf8_lossy(&o.stderr).contains("Add "));
     assert!(!claude.join("settings.json").exists());
 }
+
+/// The Claude Code plugin's own hook: shortens, and steps aside for any other
+/// hook in the settings that already rewrites commands.
+#[cfg(unix)]
+#[test]
+fn plugin_hook_steps_aside_for_another_rewriter() {
+    use std::io::Write;
+    let home = std::env::temp_dir().join(format!("distill-plugin-{}", std::process::id()));
+    let project = home.join("project");
+    std::fs::create_dir_all(home.join(".claude")).unwrap();
+    std::fs::create_dir_all(project.join(".claude")).unwrap();
+    // Distill leaves a command alone when its program isn't on the PATH.
+    let tools = home.join("tools");
+    std::fs::create_dir_all(&tools).unwrap();
+    std::fs::write(tools.join("cargo"), "#!/bin/sh\n").unwrap();
+    std::fs::set_permissions(tools.join("cargo"), std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    let bin = std::path::Path::new(env!("CARGO_BIN_EXE_distill")).parent().unwrap();
+    let run = |path: String| {
+        let mut c = std::process::Command::new("sh")
+            .arg(concat!(env!("CARGO_MANIFEST_DIR"), "/hooks/shorten.sh"))
+            .env("HOME", &home)
+            .env_remove("CLAUDE_CONFIG_DIR")
+            .env("CLAUDE_PROJECT_DIR", &project)
+            .env("PATH", path)
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        // The script may leave before it reads this.
+        let _ = c.stdin.take().unwrap().write_all(br#"{"hook_event_name":"PreToolUse","tool_name":"Bash","tool_input":{"command":"cargo test"}}"#);
+        let o = c.wait_with_output().unwrap();
+        assert!(o.status.success());
+        String::from_utf8(o.stdout).unwrap()
+    };
+    let with = || format!("{}:{}:/usr/bin:/bin", bin.display(), tools.display());
+    let hook = |cmd: &str| format!(r#"{{"permissions":{{"allow":["Bash(set -o pipefail)","Bash(distill pipe:*)"]}},"hooks":{{"PreToolUse":[{{"matcher":"Bash","hooks":[{{"type":"command","command":{cmd}}}]}}]}}}}"#);
+    let own = home.join(".claude/settings.json");
+    std::fs::write(&own, RULES).unwrap();
+
+    assert!(run(with()).contains("| distill pipe cargo-test"), "shortens when nothing else does");
+    assert_eq!(run(format!("{}:/usr/bin:/bin", tools.display())), "", "silent without the program");
+
+    // A version that could let a command past a permission rule is never used,
+    // and the start-of-session check says so.
+    let old = home.join("old");
+    std::fs::create_dir_all(&old).unwrap();
+    for (version, too_old) in [("0.1.9", true), ("0.2.0", true), ("0.2.1", true), ("0.2.2", false), ("0.10.0", false), ("1.0.0", false)] {
+        std::fs::write(old.join("distill"), format!("#!/bin/sh\n[ \"$1\" = --version ] && echo 'distill {version}' || echo used\n")).unwrap();
+        std::fs::set_permissions(old.join("distill"), std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+        let path = format!("{}:/usr/bin:/bin", old.display());
+        assert_eq!(run(path.clone()).is_empty(), too_old, "{version}");
+        let o = std::process::Command::new("sh")
+            .arg(concat!(env!("CARGO_MANIFEST_DIR"), "/hooks/check.sh"))
+            .env("PATH", path)
+            .output()
+            .unwrap();
+        assert_eq!(String::from_utf8_lossy(&o.stdout).contains("too old"), too_old, "{version}");
+    }
+
+    for (file, cmd, aside) in [
+        (home.join(".claude/settings.json"), r#""\"/x/distill\" hook claude""#, true),
+        (home.join(".claude/settings.json"), r#""other-tool hook claude""#, true),
+        (project.join(".claude/settings.json"), r#""./scripts/rewrite.sh""#, true),
+        (project.join(".claude/settings.local.json"), r#""other-tool hook claude""#, true),
+        (home.join(".claude/settings.json"), r#""./scripts/notify.sh""#, false),
+    ] {
+        std::fs::write(&file, hook(cmd)).unwrap();
+        assert_eq!(run(with()).is_empty(), aside, "{cmd} in {}", file.display());
+        std::fs::remove_file(&file).unwrap();
+        std::fs::write(&own, RULES).unwrap();
+    }
+    std::fs::remove_dir_all(&home).unwrap();
+}
