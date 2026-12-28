@@ -2,7 +2,7 @@
 
 **Lossless, error-safe output compression for AI coding agents.**
 
-By [V19](https://visionxixlabs.com), which checks the changes AI makes to your app, asks you before they go live, and helps you roll back.
+By [V19](https://visionxixlabs.com/personal?utm_source=distill&utm_campaign=readme), which checks the changes AI makes to your app, asks you before they go live, and helps you roll back.
 
 AI coding agents (Claude Code, Codex, Copilot, Cursor, Gemini CLI, Droid, Trae,
 Vibe, Antigravity) read every byte a shell command
@@ -63,6 +63,10 @@ captures, 2 hand-written in the same shape; see [fixtures/README.md](fixtures/RE
   including process start, on an Apple-silicon Mac.
 - Token counts are estimates. A real tokenizer takes too long to load inside
   a per-command hook, so Distill uses a BPE-shaped heuristic.
+- **Shorter output isn't the same as a lower bill.** These numbers are about what
+  a command prints. Most of what an AI reads in a session is something else, and
+  it may take more or fewer steps when it reads less. We haven't measured
+  Distill's effect on a bill, so we don't promise one.
 - Diffs (`git show`) save the least on purpose: changed lines are signal, so
   Distill keeps every one. It removes plumbing headers, keeps one unchanged
   line around each change (what `git diff -U1` prints, with exact `@@` line
@@ -138,20 +142,27 @@ implementation, written from scratch, with different design choices:
 
 ## Install
 
-Requires Rust 1.87+.
+On a Mac or on Linux:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/sahme209/distill/main/install.sh | sh
+```
+
+[The script](install.sh) is short, so you can read it first. It downloads a
+ready-made program from this repository's
+[releases](https://github.com/sahme209/distill/releases), stops if the checksum
+doesn't match, and copies one file to `~/.local/bin`. It never uses `sudo` or
+edits your shell files. On Windows, use it inside WSL.
+
+Or build it yourself with Rust 1.87 or newer:
 
 ```bash
 cargo install --git https://github.com/sahme209/distill
 ```
 
-Or from a clone: `cargo install --path .`
-
-If your shell then says `command not found: distill`, add Cargo's bin folder to
-your PATH once and open a new terminal:
-
-```bash
-echo 'export PATH="$HOME/.cargo/bin:$PATH"' >> ~/.zshrc
-```
+If your terminal then can't find `distill`, add the folder it was installed in
+to your PATH (`~/.local/bin`, or `~/.cargo/bin` with Rust) and open a new one.
+`distill init` checks this first and changes nothing until it works.
 
 Hook it into your agent. Each `init` edits one config file and keeps a
 backup next to it:
@@ -276,7 +287,7 @@ docs/          design notes, filter guide, RTK comparison, sample report
 ## Development
 
 ```bash
-cargo test                     # 49 unit + end-to-end tests, including the fixture benchmark
+cargo test                     # 50 unit + end-to-end tests, including the fixture benchmark
 cargo clippy --all-targets
 cargo run -- bench fixtures    # the results table above
 ```

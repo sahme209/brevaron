@@ -28,6 +28,13 @@ fn distill(home: &PathBuf, args: &[&str], stdin: Option<&str>) -> Output {
     child.wait_with_output().unwrap()
 }
 
+/// PATH with the built program on it: `init` refuses when the hook couldn't call `distill` by name.
+fn path_with_distill() -> std::ffi::OsString {
+    let bin = PathBuf::from(env!("CARGO_BIN_EXE_distill")).parent().unwrap().to_path_buf();
+    let rest = std::env::var_os("PATH").unwrap_or_default();
+    std::env::join_paths(std::iter::once(bin).chain(std::env::split_paths(&rest))).unwrap()
+}
+
 fn text(o: &Output) -> String {
     String::from_utf8_lossy(&o.stdout).into_owned()
 }
@@ -124,6 +131,7 @@ fn init_patches_and_unpatches_settings() {
         Command::new(env!("CARGO_BIN_EXE_distill"))
             .args(args)
             .env("DISTILL_HOME", &h)
+            .env("PATH", path_with_distill())
             .env("CLAUDE_CONFIG_DIR", &claude)
             .output()
             .unwrap()
@@ -184,6 +192,7 @@ fn init_installs_and_removes_for_every_agent() {
             .current_dir(&repo)
             .env("HOME", &fake_home)
             .env("DISTILL_HOME", &h)
+            .env("PATH", path_with_distill())
             .env("CLAUDE_CONFIG_DIR", fake_home.join(".claude"))
             .env("CODEX_HOME", fake_home.join(".codex"))
             .output()
@@ -257,4 +266,20 @@ fn every_agent_hook_answers_its_own_protocol() {
     assert_eq!(text(&distill(&h, &["hook", "cursor"], Some(r#"{"tool_input":{"command":"echo hi"}}"#))).trim(), "{}");
     let pass = text(&distill(&h, &["hook", "antigravity"], Some(r#"{"toolCall":{"name":"run_command","args":{"CommandLine":"echo hi"}}}"#)));
     assert_eq!(pass.trim(), r#"{"decision":"allow"}"#);
+}
+
+#[test]
+fn init_changes_nothing_when_the_hook_could_not_find_distill() {
+    let h = home("init-path");
+    let claude = h.join("claude");
+    let o = Command::new(env!("CARGO_BIN_EXE_distill"))
+        .args(["init", "claude"])
+        .env("DISTILL_HOME", &h)
+        .env("PATH", "/usr/bin:/bin")
+        .env("CLAUDE_CONFIG_DIR", &claude)
+        .output()
+        .unwrap();
+    assert!(!o.status.success());
+    assert!(String::from_utf8_lossy(&o.stderr).contains("Add "));
+    assert!(!claude.join("settings.json").exists());
 }

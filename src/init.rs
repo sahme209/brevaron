@@ -187,7 +187,17 @@ pub fn snippet(agent: &str) -> Result<String> {
     Ok(format!("// {}\n{}", t.path.display(), serde_json::to_string_pretty(&root)?))
 }
 
+/// The hook, and every command it rewrites, call `distill` by name.
+fn on_path() -> bool {
+    std::env::var_os("PATH").is_some_and(|p| std::env::split_paths(&p).any(|d| d.is_absolute() && d.join("distill").is_file()))
+}
+
 pub fn install(agent: &str, uninstall: bool, force: bool) -> Result<()> {
+    if !uninstall && !force && !on_path() {
+        let exe = std::env::current_exe().ok();
+        let dir = exe.as_deref().and_then(|p| p.parent()).map_or_else(|| "the folder distill is in".into(), |d| d.display().to_string());
+        bail!("your terminal can't find `distill` by name yet, and the hook needs that. Nothing was changed.\nAdd {dir} to your PATH, open a new terminal, and run this again.");
+    }
     match agent {
         "vibe" => return install_vibe(uninstall, force),
         "antigravity" => return install_antigravity(uninstall, force),
