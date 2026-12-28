@@ -1,5 +1,26 @@
 # Distill
 
+> **Safety notice for v0.2.1 and earlier (December 28, 2026).** With the Claude
+> Code hook on, some commands can get past your own `deny` and `ask` rules. In
+> bypass permissions mode they run without a question. In normal mode a denied
+> command can turn into a question.
+>
+> We saw it with a rule on `git push` and these commands: `cd app && git push`,
+> `git "push"`, `\git push`, `/usr/bin/git push` and `A="x y" git push`. It also
+> happens when the rule is given with `--settings` or `--disallowedTools`.
+> An allow rule for `distill run` allows every command behind it, so remove it
+> if you have one. Hooks for other agents work in a similar way and we have not
+> tested them, so treat them the same.
+>
+> Until a fixed version is out, switch the hook off if you rely on such rules,
+> then restart your agent:
+>
+> ```
+> distill init claude --uninstall
+> ```
+>
+> For another agent, use its name instead of `claude`.
+
 **Lossless, error-safe output compression for AI coding agents.**
 
 By [V19](https://visionxixlabs.com/personal?utm_source=distill&utm_campaign=readme), which checks the changes AI makes to your app, asks you before they go live, and helps you roll back.
