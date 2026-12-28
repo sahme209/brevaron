@@ -1,6 +1,6 @@
 //! Minimal, conservative shell-command analysis.
 //!
-//! Distill only rewrites commands it fully understands. Anything with pipes,
+//! Brevaron only rewrites commands it fully understands. Anything with pipes,
 //! redirections, subshells, command substitution, background jobs or `sudo`
 //! is left untouched, because the user (or agent) is already shaping the
 //! output themselves, or because wrapping could change behaviour.
@@ -29,7 +29,7 @@ impl Analysis {
 }
 
 /// Analyse `cmd`. Returns `None` when the command is not a plain command
-/// (optionally preceded by `cd <dir> &&`), meaning Distill must not touch it.
+/// (optionally preceded by `cd <dir> &&`), meaning Brevaron must not touch it.
 pub fn analyze(cmd: &str) -> Option<Analysis> {
     let segments = split_top_level(cmd)?;
     let (last, prefix) = segments.split_last()?;
@@ -55,7 +55,7 @@ pub fn analyze(cmd: &str) -> Option<Analysis> {
         return None;
     }
     let a = Analysis { words: w, env, chained: !prefix.is_empty() };
-    if matches!(a.program(), "sudo" | "doas" | "exec" | "eval" | "source" | "." | "distill") {
+    if matches!(a.program(), "sudo" | "doas" | "exec" | "eval" | "source" | "." | "brevaron" | "distill") {
         return None;
     }
     Some(a)
@@ -234,7 +234,7 @@ mod tests {
             "git status\nls",
             "echo 'unterminated",
             "mkdir x && ls",
-            "distill show abc",
+            "brevaron show abc",
             "ls # comment",
             "",
         ] {

@@ -22,7 +22,7 @@ pub const BUILTIN: &[(&str, &str)] = &[
     ("system.toml", include_str!("../filters/system.toml")),
 ];
 
-/// Arguments that ask for machine-readable output. Distill never alters
+/// Arguments that ask for machine-readable output. Brevaron never alters
 /// those, whatever the filter says.
 const MACHINE_OUTPUT_ARGS: &[&str] = &[
     "--porcelain", "--json", "-z", "--null", "-0", "--print0", "--format", "--pretty=format",
@@ -180,7 +180,7 @@ pub struct CollapseRule {
     pub force: bool,
 }
 
-/// All filters known to Distill, with later sources overriding earlier ones
+/// All filters known to Brevaron, with later sources overriding earlier ones
 /// by name.
 #[derive(Debug, Default)]
 pub struct Registry {
@@ -256,7 +256,7 @@ impl Registry {
 
     /// Pick the best filter for an analysed command, if any.
     pub fn find(&self, a: &Analysis) -> Option<&FilterSpec> {
-        if a.env.iter().any(|(k, v)| k == "DISTILL_RAW" && v != "0") {
+        if a.env.iter().any(|(k, v)| (k == "BREVARON_RAW" || k == "DISTILL_RAW") && v != "0") {
             return None;
         }
         if wants_machine_output(&a.words[1..]) {
@@ -321,8 +321,8 @@ fn prefix_match(pattern: &str, a: &Analysis) -> Option<usize> {
 fn find_project_filters() -> Option<PathBuf> {
     let mut dir = std::env::current_dir().ok()?;
     loop {
-        let p = dir.join(".distill").join("filters.toml");
-        if p.is_file() {
+        // `.distill` is the folder's name from before the rename.
+        if let Some(p) = [".brevaron", ".distill"].iter().map(|d| dir.join(d).join("filters.toml")).find(|p| p.is_file()) {
             return Some(p);
         }
         if dir.join(".git").exists() || !dir.pop() {
@@ -375,6 +375,7 @@ mod tests {
     fn never_touches_machine_output_or_raw() {
         assert_eq!(pick("git status --porcelain"), None);
         assert_eq!(pick("git log --pretty=format:%h"), None);
+        assert_eq!(pick("BREVARON_RAW=1 git status"), None);
         assert_eq!(pick("DISTILL_RAW=1 git status"), None);
         assert_eq!(pick("vim file.txt"), None);
         assert_eq!(pick("git commit"), None);

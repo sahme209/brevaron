@@ -1,4 +1,4 @@
-//! Savings reports: `distill gain` (terminal) and `distill report` (HTML).
+//! Savings reports: `brevaron gain` (terminal) and `brevaron report` (HTML).
 
 use crate::store::{self, Record};
 use anyhow::Result;
@@ -104,14 +104,14 @@ fn since(days: u64) -> u64 {
 pub fn gain(days: u64) -> Result<()> {
     let recs = store::records(since(days))?;
     if recs.is_empty() {
-        println!("No distilled commands yet. Install the hook with `distill init claude`, then use your agent as usual.");
+        println!("No shortened commands yet. Install the hook with `brevaron init claude`, then use your agent as usual.");
         return Ok(());
     }
     let s = summarize(&recs);
     let t = &s.total;
     let window = if days == 0 { "all time".to_string() } else { format!("last {days} days") };
-    println!("Distill savings ({window})");
-    println!("  commands        {}  ({} distilled)", num(t.commands), num(t.distilled));
+    println!("Brevaron savings ({window})");
+    println!("  commands        {}  ({} shortened)", num(t.commands), num(t.distilled));
     println!("  tokens in       ~{}", num(t.raw));
     println!("  tokens out      ~{}", num(t.out));
     println!("  tokens saved    ~{}  ({:.1}%)", num(t.saved()), t.pct());
@@ -129,7 +129,7 @@ pub fn gain(days: u64) -> Result<()> {
         }
     }
     println!();
-    println!("HTML report: distill report -o distill-report.html");
+    println!("HTML report: brevaron report -o brevaron-report.html");
     Ok(())
 }
 
@@ -245,7 +245,7 @@ pub fn report(days: u64, out: &str) -> Result<()> {
     }
     let html = format!(
         r#"<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Distill savings report</title>
+<title>Brevaron savings report</title>
 <style>
 :root{{--surface:#fff;--text:#191919;--muted:#666;--line:#e5e5e5;--series:#257de0}}
 @media (prefers-color-scheme:dark){{:root{{--surface:#191919;--text:#efefef;--muted:#9c9c9c;--line:#333;--series:#338ced}}}}
@@ -266,12 +266,12 @@ td:nth-child(n+2),th:nth-child(n+2){{text-align:right}}
 code{{font-size:13px}}
 #tip{{position:fixed;pointer-events:none;background:var(--text);color:var(--surface);padding:6px 9px;border-radius:6px;font-size:13px;display:none;max-width:320px}}
 </style></head><body><main>
-<h1>Distill savings report</h1>
+<h1>Brevaron savings report</h1>
 <div class="muted">{window} · token counts are estimates</div>
 <div class="tiles">
 <div class="tile"><span class="muted">Tokens saved</span><b>~{saved}</b></div>
 <div class="tile"><span class="muted">Reduction</span><b>{pct:.1}%</b></div>
-<div class="tile"><span class="muted">Commands distilled</span><b>{distilled} / {commands}</b></div>
+<div class="tile"><span class="muted">Commands shortened</span><b>{distilled} / {commands}</b></div>
 <div class="tile"><span class="muted">Avg overhead</span><b>{overhead:.2} ms</b></div>
 </div>
 <h2>Tokens saved by filter</h2>

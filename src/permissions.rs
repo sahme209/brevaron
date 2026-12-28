@@ -1,26 +1,29 @@
-//! The two Claude Code allow rules Distill's rewrite relies on.
+//! The two Claude Code allow rules Brevaron's rewrite relies on.
 //!
-//! Distill turns `CMD` into `set -o pipefail; CMD 2>&1 | distill pipe X`.
+//! Brevaron turns `CMD` into `set -o pipefail; CMD 2>&1 | brevaron pipe X`.
 //! Claude Code checks every part of such a line on its own, so the person's
 //! rules (from any settings file, a flag, or an administrator) still decide
-//! about `CMD` itself. The two small parts Distill adds need an allow rule
+//! about `CMD` itself. The two small parts Brevaron adds need an allow rule
 //! each, or a command that ran without a question would start to ask one.
 //! Neither can run anything: one sets a shell option, the other only reads
 //! text and prints it shorter.
 //!
-//! Distill never reads or judges anyone's other rules. It only looks for these
+//! Brevaron never reads or judges anyone's other rules. It only looks for these
 //! two, and leaves commands alone while they are missing.
 //!
 //! One setting isn't a rule about parts of a line: `sandbox.excludedCommands`
 //! names commands that run outside Claude Code's sandbox, and it stops counting
 //! once anything is added to the line. Those commands are left alone.
 
-use crate::config::home_dir;
+use crate::config::{called_as, home_dir, OLD_NAME};
 use serde_json::Value;
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 
-pub const HELPER_RULES: [&str; 2] = ["Bash(set -o pipefail)", "Bash(distill pipe:*)"];
+pub const HELPER_RULES: [&str; 2] = ["Bash(set -o pipefail)", "Bash(brevaron pipe:*)"];
+
+/// The second rule as versions up to 0.2.2 wrote it.
+pub const OLD_PIPE_RULE: &str = "Bash(distill pipe:*)";
 
 /// Claude Code's user settings file.
 pub fn claude_settings() -> Option<PathBuf> {
@@ -36,12 +39,14 @@ pub fn helper_rules_present() -> bool {
     claude_settings()
         .and_then(|p| std::fs::read_to_string(p).ok())
         .and_then(|t| serde_json::from_str::<Value>(t.trim_start_matches('\u{feff}')).ok())
-        .is_some_and(|v| has_helper_rules(&v))
+        .is_some_and(|v| has_helper_rules(&v, called_as()))
 }
 
-pub fn has_helper_rules(settings: &Value) -> bool {
+/// The rules have to name the program the way the rewritten line will.
+pub fn has_helper_rules(settings: &Value, name: &str) -> bool {
+    let pipe = if name == OLD_NAME { OLD_PIPE_RULE } else { HELPER_RULES[1] };
     let allow = settings.pointer("/permissions/allow").and_then(Value::as_array);
-    HELPER_RULES.iter().all(|r| allow.is_some_and(|a| a.iter().any(|x| x.as_str() == Some(r))))
+    [HELPER_RULES[0], pipe].iter().all(|r| allow.is_some_and(|a| a.iter().any(|x| x.as_str() == Some(r))))
 }
 
 /// Settings files that can name sandbox exceptions: the user's, an
@@ -92,6 +97,7 @@ fn excludes(settings: &Value, cmd: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::config::NAME;
     use serde_json::json;
 
     #[test]
@@ -110,9 +116,13 @@ mod tests {
 
     #[test]
     fn both_rules_are_needed() {
-        assert!(has_helper_rules(&json!({"permissions":{"allow":["Read", HELPER_RULES[1], HELPER_RULES[0]]}})));
-        assert!(!has_helper_rules(&json!({"permissions":{"allow":[HELPER_RULES[0]]}})));
-        assert!(!has_helper_rules(&json!({"permissions":{"deny":HELPER_RULES}})));
-        assert!(!has_helper_rules(&json!({})));
+        assert!(has_helper_rules(&json!({"permissions":{"allow":["Read", HELPER_RULES[1], HELPER_RULES[0]]}}), NAME));
+        assert!(!has_helper_rules(&json!({"permissions":{"allow":[HELPER_RULES[0]]}}), NAME));
+        assert!(!has_helper_rules(&json!({"permissions":{"deny":HELPER_RULES}}), NAME));
+        assert!(!has_helper_rules(&json!({}), NAME));
+        // Each name needs its own rule.
+        let old = json!({"permissions":{"allow":[HELPER_RULES[0], OLD_PIPE_RULE]}});
+        assert!(has_helper_rules(&old, OLD_NAME) && !has_helper_rules(&old, NAME));
+        assert!(!has_helper_rules(&json!({"permissions":{"allow":HELPER_RULES}}), OLD_NAME));
     }
 }

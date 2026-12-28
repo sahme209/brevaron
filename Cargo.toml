@@ -1,17 +1,17 @@
 [package]
-name = "distill"
-version = "0.2.2"
+name = "brevaron"
+version = "0.3.0"
 edition = "2021"
 rust-version = "1.87"
 description = "Lossless, error-safe output compression for AI coding agents"
-repository = "https://github.com/sahme209/distill"
+repository = "https://github.com/sahme209/brevaron"
 license = "MIT"
 readme = "README.md"
 keywords = ["llm", "tokens", "claude", "cli", "agents"]
 categories = ["command-line-utilities", "development-tools"]
 
 [[bin]]
-name = "distill"
+name = "brevaron"
 path = "src/main.rs"
 
 [dependencies]

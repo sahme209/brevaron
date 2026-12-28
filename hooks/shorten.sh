@@ -1,18 +1,13 @@
 #!/bin/sh
-# Before a shell command runs, asks Distill whether its output can be shortened.
-# It does nothing until the setup step has added the two rules Distill needs.
+# Before a shell command runs, asks Brevaron whether its output can be shortened.
+# It does nothing until the setup step has added the two rules Brevaron needs.
 # This never downloads anything and never approves a command.
 
 # No program yet: every command runs exactly as it was.
-command -v distill >/dev/null 2>&1 || exit 0
+command -v brevaron >/dev/null 2>&1 || exit 0
 
-# Versions before 0.2.2 can let a command past a deny or ask rule: never use them.
-case "$(distill --version 2>/dev/null)" in
-  "distill 0.0."* | "distill 0.1."* | "distill 0.2.0" | "distill 0.2.1" | "") exit 0 ;;
-esac
-
-# Someone else's hook in the settings already changes commands, or `distill init
-# claude` put this same step there: leave it to that one. Same test as `distill init`.
+# Someone else's hook in the settings already changes commands, or `brevaron init
+# claude` put this same step there: leave it to that one. Same test as `brevaron init`.
 for settings in "${CLAUDE_CONFIG_DIR:-$HOME/.claude}/settings.json" \
   "${CLAUDE_PROJECT_DIR:-.}/.claude/settings.json" \
   "${CLAUDE_PROJECT_DIR:-.}/.claude/settings.local.json"; do
@@ -21,4 +16,4 @@ for settings in "${CLAUDE_CONFIG_DIR:-$HOME/.claude}/settings.json" \
   fi
 done
 
-exec distill hook claude
+exec brevaron hook claude

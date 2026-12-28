@@ -22,13 +22,13 @@ pub struct Record {
     pub project: String,
     /// Which command it was (`"git log"`, `"pytest"`), without arguments.
     pub cmd: String,
-    /// Unknown for commands distilled through `distill pipe`.
+    /// Unknown for commands distilled through `brevaron pipe`.
     pub exit: Option<i32>,
     pub raw_tokens: usize,
     pub out_tokens: usize,
     pub raw_lines: usize,
     pub out_lines: usize,
-    /// Time spent inside Distill itself (filtering + storage), microseconds.
+    /// Time spent inside Brevaron itself (filtering + storage), microseconds.
     pub overhead_us: u64,
     /// Wall time of the wrapped command, milliseconds.
     pub cmd_ms: u64,

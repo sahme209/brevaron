@@ -6,7 +6,7 @@
 //! Every output line remembers which raw line it came from, so omitted
 //! spans can point at exact line ranges in the stored full output.
 
-use crate::config::Config;
+use crate::config::{called_as, Config};
 use crate::filters::{CollapseRule, ElideRule, FilterSpec};
 use anyhow::{Context, Result};
 use regex::Regex;
@@ -108,7 +108,7 @@ impl<'a> Compiled<'a> {
             && !self.unprotect.iter().any(|r| r.is_match(text))
     }
 
-    /// Raw lines this filter treats as protected (for `distill bench`).
+    /// Raw lines this filter treats as protected (for `brevaron bench`).
     /// Lines folded on purpose by a `force` collapse rule are left out: they
     /// are summarised, not lost.
     pub fn protected_lines(&self, raw: &str) -> Vec<String> {
@@ -120,7 +120,7 @@ impl<'a> Compiled<'a> {
     }
 
     /// Run the full pipeline over raw command output. `exit_code` is `None`
-    /// when Distill can't know it (it only sees the output in `distill pipe`).
+    /// when Brevaron can't know it (it only sees the output in `brevaron pipe`).
     pub fn apply(&self, cfg: &Config, raw: &str, exit_code: Option<i32>) -> Vec<Line> {
         let mut lines: Vec<Line> = normalize(raw)
             .into_iter()
@@ -219,12 +219,13 @@ pub fn normalize(raw: &str) -> Vec<String> {
 /// Render distilled lines. `id` is the stored-output id used in omission
 /// hints; `None` when storage is off.
 pub fn render(lines: &[Line], id: Option<&str>) -> String {
+    let me = called_as();
     let mut out = String::new();
     for l in lines {
         match (l.gap, id) {
-            (Some((0, _, n)), Some(id)) => out.push_str(&format!("… {} omitted (distill show {id})", plural(n))),
+            (Some((0, _, n)), Some(id)) => out.push_str(&format!("… {} omitted ({me} show {id})", plural(n))),
             (Some((a, b, n)), Some(id)) => {
-                out.push_str(&format!("… {} omitted (distill show {id} --lines {a}-{b})", plural(n)))
+                out.push_str(&format!("… {} omitted ({me} show {id} --lines {a}-{b})", plural(n)))
             }
             (Some((_, _, n)), None) => out.push_str(&format!("… {} omitted", plural(n))),
             (None, _) => out.push_str(&l.text),
@@ -996,7 +997,7 @@ protect_errors = false"#);
         let out = run(&s, raw, 0);
         assert_eq!(
             out,
-            "src/a.rs (3)\n  1: fn a()\n  5: fn b()\n… 1 line omitted (distill show abc123 --lines 3-3)\nsrc/b.rs:2: fn d()\n"
+            "src/a.rs (3)\n  1: fn a()\n  5: fn b()\n… 1 line omitted (brevaron show abc123 --lines 3-3)\nsrc/b.rs:2: fn d()\n"
         );
     }
 
@@ -1019,7 +1020,7 @@ commands = []
 protect_errors = false
 elide = [{ pattern = '^-', min = 5, keep = 2 }]"#);
         let raw = "@@ -1,8 +0,0 @@\n-a\n-b\n-c\n-d\n-e\n-f\n+new\n";
-        assert_eq!(run(&s, raw, 0), "@@ -1,8 +0,0 @@\n-a\n-b\n… 4 lines omitted (distill show abc123 --lines 4-7)\n+new\n");
+        assert_eq!(run(&s, raw, 0), "@@ -1,8 +0,0 @@\n-a\n-b\n… 4 lines omitted (brevaron show abc123 --lines 4-7)\n+new\n");
     }
 
     #[test]

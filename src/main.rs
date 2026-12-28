@@ -1,4 +1,4 @@
-//! Distill — lossless, error-safe output compression for AI coding agents.
+//! Brevaron — lossless, error-safe output compression for AI coding agents.
 
 mod config;
 mod engine;
@@ -19,7 +19,7 @@ use filters::Registry;
 use std::path::PathBuf;
 
 #[derive(Parser)]
-#[command(name = "distill", version, about = "Lossless, error-safe output compression for AI coding agents")]
+#[command(name = "brevaron", version, about = "Lossless, error-safe output compression for AI coding agents")]
 struct Cli {
     #[command(subcommand)]
     cmd: Cmd,
@@ -27,9 +27,9 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Cmd {
-    /// Shorten a command's output: `some-command 2>&1 | distill pipe <filter>`
+    /// Shorten a command's output: `some-command 2>&1 | brevaron pipe <filter>`
     Pipe {
-        /// Filter name (see `distill filters`); unknown names use `generic`
+        /// Filter name (see `brevaron filters`); unknown names use `generic`
         filter: String,
     },
     /// Print a stored full output (the id is in every distilled footer)
@@ -56,7 +56,7 @@ enum Cmd {
         #[arg(required = true, trailing_var_arg = true, allow_hyphen_values = true)]
         command: Vec<String>,
     },
-    /// Distill saved output from a file, as if a command had printed it
+    /// Shorten saved output from a file, as if a command had printed it
     Try {
         /// File with the raw output
         #[arg(long, short)]
@@ -90,7 +90,7 @@ enum Cmd {
     Report {
         #[arg(long, default_value_t = 30)]
         days: u64,
-        #[arg(long, short, default_value = "distill-report.html")]
+        #[arg(long, short, default_value = "brevaron-report.html")]
         out: String,
     },
     /// List filters, or validate a filter file with --check
@@ -122,7 +122,7 @@ fn main() {
     let code = match dispatch(cli.cmd) {
         Ok(code) => code,
         Err(e) => {
-            eprintln!("distill: {e:#}");
+            eprintln!("brevaron: {e:#}");
             1
         }
     };
@@ -156,13 +156,13 @@ fn dispatch(cmd: Cmd) -> Result<i32> {
             println!("{new}");
             if !permissions::helper_rules_present() {
                 eprintln!(
-                    "(not active yet: Claude Code's settings miss the two rules Distill needs. Run: distill init claude, \
-                     or with the plugin: distill init claude --rules-only)"
+                    "(not active yet: Claude Code's settings miss the two rules Brevaron needs. Run: brevaron init claude, \
+                     or with the plugin: brevaron init claude --rules-only)"
                 );
                 return Ok(1);
             }
-            if !hook::on_path_as_distill() {
-                eprintln!("(not active: another `distill`, or none, comes first on your PATH)");
+            if !hook::on_path_as_called() {
+                eprintln!("(not active: another `{0}`, or none, comes first on your PATH)", config::called_as());
                 return Ok(1);
             }
             Ok(0)
@@ -279,7 +279,7 @@ fn bench(cfg: &Config, dir: &PathBuf, compare: Option<&std::path::Path>, label: 
             .count()
     };
     if compare.is_some() {
-        println!("| Fixture | Command | Tokens before | Distill | {label} | Error lines kept: Distill | {label} |");
+        println!("| Fixture | Command | Tokens before | Brevaron | {label} | Error lines kept: Brevaron | {label} |");
         println!("|---|---|---:|---:|---:|---:|---:|");
     } else {
         println!("| Fixture | Command | Filter | Tokens before | Tokens after | Saved | Error lines kept |");

@@ -1,28 +1,31 @@
 #!/bin/sh
-# Install Distill: https://github.com/sahme209/distill
+# Install Brevaron: https://github.com/sahme209/brevaron
 #
-#   curl -fsSL https://raw.githubusercontent.com/sahme209/distill/main/install.sh | sh
+#   curl -fsSL https://raw.githubusercontent.com/sahme209/brevaron/main/install.sh | sh
 #
 # What this script does, and nothing else:
 #   1. Picks the ready-made program for your Mac or Linux computer.
 #   2. Downloads it, and its list of checksums, from this repository's GitHub releases.
 #   3. Stops if the checksum doesn't match.
-#   4. Copies one file, `distill`, to ~/.local/bin.
+#   4. Copies one file, `brevaron`, to ~/.local/bin.
+#   5. If this tool is there under its old name, `distill`, makes that a link to it.
 #
 # It never asks for sudo, never edits your shell files, and doesn't connect
-# Distill to an AI tool. You do that yourself with `distill init`.
+# Brevaron to an AI tool. You do that yourself with `brevaron init`.
 #
 # Options (environment variables):
-#   DISTILL_VERSION   a version such as v0.2.1 (default: the latest release)
-#   DISTILL_BIN_DIR   where to put the program (default: ~/.local/bin)
-#   DISTILL_BASE_URL  download from a mirror instead of GitHub
+#   BREVARON_VERSION   a version such as v0.3.0 (default: the latest release)
+#   BREVARON_BIN_DIR   where to put the program (default: ~/.local/bin)
+#   BREVARON_BASE_URL  download from a mirror instead of GitHub
 #
-# To remove Distill: `distill init <agent> --uninstall`, then delete the file.
+# DISTILL_VERSION, DISTILL_BIN_DIR and DISTILL_BASE_URL still work.
+#
+# To remove Brevaron: `brevaron init <agent> --uninstall`, then delete the file.
 
 set -eu
 
 say() { printf '%s\n' "$*"; }
-fail() { printf 'distill: %s\n' "$*" >&2; exit 1; }
+fail() { printf 'brevaron: %s\n' "$*" >&2; exit 1; }
 has() { command -v "$1" >/dev/null 2>&1; }
 
 target() {
@@ -39,7 +42,7 @@ target() {
   case "$cpu" in
     x86_64 | amd64) cpu=x86_64 ;;
     arm64 | aarch64) cpu=aarch64 ;;
-    *) fail "there is no ready-made program for a $cpu processor. Build it with Rust: cargo install --git https://github.com/sahme209/distill" ;;
+    *) fail "there is no ready-made program for a $cpu processor. Build it with Rust: cargo install --git https://github.com/sahme209/brevaron" ;;
   esac
   printf '%s-%s' "$cpu" "$os"
 }
@@ -50,7 +53,7 @@ download() {
   elif has wget; then
     wget -q -O "$2" "$1"
   else
-    fail "curl or wget is needed to download Distill."
+    fail "curl or wget is needed to download Brevaron."
   fi || fail "could not download $1"
 }
 
@@ -65,18 +68,19 @@ checksum() {
 }
 
 main() {
-  repo=https://github.com/sahme209/distill/releases
-  version=${DISTILL_VERSION:-latest}
+  repo=https://github.com/sahme209/brevaron/releases
+  version=${BREVARON_VERSION:-${DISTILL_VERSION:-latest}}
   case "$version" in
     latest) base=$repo/latest/download ;;
+    v0.[012].*) fail "versions before v0.3.0 were called Distill. Download them from $repo" ;;
     v[0-9]*) base=$repo/download/$version ;;
-    *) fail "DISTILL_VERSION should look like v0.2.1" ;;
+    *) fail "BREVARON_VERSION should look like v0.3.0" ;;
   esac
-  base=${DISTILL_BASE_URL:-$base}
-  bin=${DISTILL_BIN_DIR:-$HOME/.local/bin}
+  base=${BREVARON_BASE_URL:-${DISTILL_BASE_URL:-$base}}
+  bin=${BREVARON_BIN_DIR:-${DISTILL_BIN_DIR:-$HOME/.local/bin}}
   # On its own line, so that a computer we don't support stops the script here.
   name=$(target)
-  file=distill-$name.tar.gz
+  file=brevaron-$name.tar.gz
 
   tmp=$(mktemp -d)
   trap 'rm -rf "$tmp"' EXIT
@@ -91,16 +95,23 @@ main() {
   got=$(checksum "$tmp/$file")
   [ "$want" = "$got" ] || fail "the download doesn't match its checksum. Nothing was installed."
 
-  tar -xzf "$tmp/$file" -C "$tmp" distill
-  "$tmp/distill" --version >/dev/null || fail "the program doesn't run on this computer. Nothing was installed."
+  tar -xzf "$tmp/$file" -C "$tmp" brevaron
+  "$tmp/brevaron" --version >/dev/null || fail "the program doesn't run on this computer. Nothing was installed."
 
   mkdir -p "$bin"
-  # Copy beside the old one, then swap, so a running Distill is never half written.
-  cp "$tmp/distill" "$bin/.distill.new"
-  chmod 755 "$bin/.distill.new"
-  mv -f "$bin/.distill.new" "$bin/distill"
+  # Copy beside the old one, then swap, so a running Brevaron is never half written.
+  cp "$tmp/brevaron" "$bin/.brevaron.new"
+  chmod 755 "$bin/.brevaron.new"
+  mv -f "$bin/.brevaron.new" "$bin/brevaron"
 
-  say "Installed $("$bin/distill" --version) in $bin"
+  say "Installed $("$bin/brevaron" --version) in $bin"
+  # Older hooks call this tool `distill`. Keep that working, but only where the
+  # file is ours: another program has the same name.
+  if [ -f "$bin/distill" ] && "$bin/distill" --help 2>/dev/null </dev/null | grep -q 'error-safe output compression for AI coding agents'; then
+    ln -sf brevaron "$bin/.distill.new"
+    mv -f "$bin/.distill.new" "$bin/distill"
+    say "Distill is now called Brevaron. \`distill\` still works: it is a link to \`brevaron\`."
+  fi
   say ""
   case ":$PATH:" in
     *":$bin:"*) ;;
@@ -115,7 +126,7 @@ main() {
       say "" ;;
   esac
   say "Next, connect it to your AI tool. For Claude Code:"
-  say "  distill init claude"
+  say "  brevaron init claude"
   say "It keeps a backup of the settings it changes. Undo it with --uninstall."
 }
 

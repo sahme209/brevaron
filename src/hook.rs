@@ -1,7 +1,7 @@
 //! Agent hooks. A hook only adds a filter behind a command:
 //!
 //! ```text
-//! cargo test   ->   set -o pipefail; cargo test 2>&1 | distill pipe cargo-test
+//! cargo test   ->   set -o pipefail; cargo test 2>&1 | brevaron pipe cargo-test
 //! ```
 //!
 //! The command itself stays in the line word for word, unquoted and
@@ -11,8 +11,9 @@
 //!
 //! Only Claude Code gets the rewrite. The other agents' ways of checking a
 //! piped command haven't been proven yet, so for them the hook answers "no
-//! change" (an older version of Distill may have installed it there).
+//! change" (an older version of Brevaron may have installed it there).
 
+use crate::config::{called_as, switched_on};
 use crate::filters::Registry;
 use crate::permissions::{helper_rules_present, sandbox_may_exclude};
 use crate::shell::analyze;
@@ -25,9 +26,9 @@ pub const AGENTS: [&str; 9] = [
 
 const PREFIX: &str = "set -o pipefail; ";
 
-/// What Distill turns `cmd` into, if any filter applies.
+/// What Brevaron turns `cmd` into, if any filter applies.
 pub fn rewrite(reg: &Registry, cmd: &str) -> Option<String> {
-    if std::env::var_os("DISTILL_DISABLE").is_some_and(|v| v != "0") {
+    if switched_on("DISABLE") {
         return None;
     }
     let a = analyze(cmd)?;
@@ -46,7 +47,7 @@ pub fn rewrite(reg: &Registry, cmd: &str) -> Option<String> {
     if !is_executable_program(&a.words[0]) {
         return None;
     }
-    Some(format!("{PREFIX}{} 2>&1 | distill pipe {filter}", cmd.trim()))
+    Some(format!("{PREFIX}{} 2>&1 | {} pipe {filter}", cmd.trim(), called_as()))
 }
 
 fn is_executable_program(prog: &str) -> bool {
@@ -68,13 +69,13 @@ fn is_executable_program(prog: &str) -> bool {
     std::env::var_os("PATH").is_some_and(|path| std::env::split_paths(&path).any(|d| runnable(&d.join(prog))))
 }
 
-/// Is `distill` on PATH this very program? The rewritten line calls it by name.
-pub fn on_path_as_distill() -> bool {
+/// Is `brevaron` (or `distill`, when called that) on PATH this very program? The rewritten line calls it by name.
+pub fn on_path_as_called() -> bool {
     let Some(exe) = std::env::current_exe().ok().and_then(|e| std::fs::canonicalize(e).ok()) else { return false };
     std::env::var_os("PATH").is_some_and(|p| {
-        // The first `distill` on PATH is the one a shell would run.
+        // The first one on PATH is the one a shell would run.
         std::env::split_paths(&p)
-            .map(|d| d.join("distill"))
+            .map(|d| d.join(called_as()))
             .find(|c| c.is_file())
             .and_then(|c| std::fs::canonicalize(c).ok())
             .is_some_and(|c| c == exe)
@@ -95,7 +96,7 @@ pub fn run(agent: &str, reg: &Registry) -> i32 {
             let reply = serde_json::from_str::<Value>(input).ok().and_then(|ev| {
                 // In bypass mode nothing asks, so the helper rules aren't needed.
                 let bypass = ev.get("permission_mode").and_then(Value::as_str) == Some("bypassPermissions");
-                if !on_path_as_distill() || !(bypass || helper_rules_present()) {
+                if !on_path_as_called() || !(bypass || helper_rules_present()) {
                     return None;
                 }
                 let cwd = ev.get("cwd").and_then(Value::as_str).unwrap_or(".");
@@ -107,7 +108,7 @@ pub fn run(agent: &str, reg: &Registry) -> i32 {
         }
         // Cursor expects a JSON object even when nothing changes.
         "cursor" => println!("{{}}"),
-        // Everyone else gets no reply at all. Distill never sends a decision, not
+        // Everyone else gets no reply at all. Brevaron never sends a decision, not
         // even an "allow" that an agent might read as an approval.
         _ => {}
     }
@@ -120,7 +121,7 @@ pub fn respond(ev: &Value, rw: &dyn Fn(&str) -> Option<String>) -> Option<Value>
         return None;
     }
     let mut input = ev.get("tool_input")?.as_object()?.clone();
-    // A background command's output is read while it runs; Distill would hold
+    // A background command's output is read while it runs; Brevaron would hold
     // it back until the end.
     if input.get("run_in_background").and_then(Value::as_bool) == Some(true) {
         return None;
@@ -173,7 +174,7 @@ mod tests {
             seen += 1;
             let rest = new.strip_prefix("set -o pipefail; ").unwrap_or_else(|| panic!("{new}"));
             let rest = rest.strip_prefix(cmd.trim()).unwrap_or_else(|| panic!("{new}"));
-            let filter = rest.strip_prefix(" 2>&1 | distill pipe ").unwrap_or_else(|| panic!("{new}"));
+            let filter = rest.strip_prefix(" 2>&1 | brevaron pipe ").unwrap_or_else(|| panic!("{new}"));
             assert!(reg.get(filter).is_some(), "{new}");
         }
         assert!(seen >= 7, "only {seen} rewritten");
@@ -189,7 +190,7 @@ mod tests {
             "git status & git push", "git status\ngit push", "git status > /tmp/x", "git status $(git push)",
             "git status `git push`", "git log \"$(git push)\"", "(git status)", "{ git status; }", "git status # x",
             "git status \\", "sh -c 'git status'", "bash -c 'git push'", "env git status", "command git status",
-            "exec git status", "eval git status", "sudo git status", "distill pipe git-status", "git status 'x",
+            "exec git status", "eval git status", "sudo git status", "brevaron pipe git-status", "distill pipe git-status", "git status 'x",
             "", "   ",
         ] {
             assert_eq!(rewrite(&reg, cmd), None, "{cmd}");

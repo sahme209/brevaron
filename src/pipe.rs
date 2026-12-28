@@ -1,8 +1,8 @@
-//! `distill pipe`: read a command's output, print the distilled version, keep
-//! the original. Distill never runs a command itself: the agent's own shell
+//! `brevaron pipe`: read a command's output, print the distilled version, keep
+//! the original. Brevaron never runs a command itself: the agent's own shell
 //! does, so the agent's permission rules always see the real command.
 
-use crate::config::Config;
+use crate::config::{called_as, Config};
 use crate::engine::{render, Compiled};
 use crate::filters::{FilterSpec, Registry};
 use crate::store::{self, Record};
@@ -21,11 +21,11 @@ pub struct Distilled {
     pub raw_lines: usize,
     pub out_lines: usize,
     pub id: Option<String>,
-    /// False when Distill decided to pass the raw output through.
+    /// False when Brevaron decided to pass the raw output through.
     pub changed: bool,
 }
 
-/// Distill `raw` with `spec`. When `save` is set and the result is worth it,
+/// Shorten `raw` with `spec`. When `save` is set and the result is worth it,
 /// the raw output is stored so the agent can recall it.
 pub fn distill(cfg: &Config, spec: &FilterSpec, raw_bytes: &[u8], exit: Option<i32>, save: bool) -> Result<Distilled> {
     let raw = String::from_utf8_lossy(raw_bytes);
@@ -56,14 +56,15 @@ pub fn distill(cfg: &Config, spec: &FilterSpec, raw_bytes: &[u8], exit: Option<i
     let pct = 100 - (out_tokens * 100 / raw_tokens.max(1));
     match &id {
         Some(id) => text.push_str(&format!(
-            "[distill: -{pct}% of ~{raw_tokens} tokens · full output: distill show {id}]\n"
+            "[brevaron: -{pct}% of ~{raw_tokens} tokens · full output: {} show {id}]\n",
+            called_as()
         )),
-        None => text.push_str(&format!("[distill: -{pct}% of ~{raw_tokens} tokens]\n")),
+        None => text.push_str(&format!("[brevaron: -{pct}% of ~{raw_tokens} tokens]\n")),
     }
     Ok(Distilled { out_lines: lines.len(), text, raw_tokens, out_tokens, raw_lines, id, changed: true })
 }
 
-/// Distill whatever arrives on stdin with the named filter. Always reads to
+/// Shorten whatever arrives on stdin with the named filter. Always reads to
 /// the end, so the command before the pipe is never cut off, and always
 /// returns 0: with `set -o pipefail` the command's own exit code is the one
 /// the agent sees. Any problem means "print the output as it came".
@@ -136,7 +137,7 @@ pub fn pipe(reg: &Registry, cfg: &Config, filter: &str) -> i32 {
             let _ = stdout.write_all(&raw);
             let _ = stdout.flush();
             if let Some((s, Err(e))) = other {
-                eprintln!("distill: filter `{}` failed ({e:#}); showing raw output", s.name);
+                eprintln!("brevaron: filter `{}` failed ({e:#}); showing raw output", s.name);
             }
         }
     }

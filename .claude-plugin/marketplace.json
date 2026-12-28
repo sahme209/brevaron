@@ -1,8 +1,8 @@
 {
-  "name": "distill",
-  "description": "Distill, by V19: shorter shell output for Claude, with no error line lost.",
+  "name": "brevaron",
+  "description": "Brevaron, by V19: shorter shell output for Claude, with no error line lost.",
   "owner": { "name": "Vision XIX Labs", "url": "https://visionxixlabs.com" },
   "plugins": [
-    { "name": "distill", "source": "./", "description": "Shortens what shell commands print before Claude reads it. Every error line is kept." }
+    { "name": "brevaron", "source": "./", "description": "Shortens what shell commands print before Claude reads it. Every error line is kept." }
   ]
 }

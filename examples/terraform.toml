@@ -1,4 +1,4 @@
-# Example user filter. Copy to ~/.config/distill/filters/terraform.toml
+# Example user filter. Copy to ~/.config/brevaron/filters/terraform.toml
 [[filter]]
 name = "terraform-plan"
 description = "Fold refresh chatter, keep the plan and every error"

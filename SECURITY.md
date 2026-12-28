@@ -3,43 +3,43 @@
 This page is for security reviewers and for teams working with sensitive data
 (PHI, PII, credentials).
 
-## What Distill does
+## What Brevaron does
 
-Distill is a local command-line program. Claude Code calls it through a hook
+Brevaron is a local command-line program. Claude Code calls it through a hook
 before running a shell command. For known commands (git, test runners, builds,
 linters, installers, search, file listings) the hook adds a filter behind the
 command:
 
 ```
-set -o pipefail; cargo test 2>&1 | distill pipe cargo-test
+set -o pipefail; cargo test 2>&1 | brevaron pipe cargo-test
 ```
 
-Claude Code checks and runs that line itself. `distill pipe` reads the output,
+Claude Code checks and runs that line itself. `brevaron pipe` reads the output,
 shortens it and prints the result, which is what the agent then reads.
-Distill never runs a command.
+Brevaron never runs a command.
 
 ## Data flow
 
 ```
-Claude Code ──(command text)──> distill hook ──(same command + filter)──> Claude Code
-Claude Code ──checks your rules, runs the command──> output ──> distill pipe
+Claude Code ──(command text)──> brevaron hook ──(same command + filter)──> Claude Code
+Claude Code ──checks your rules, runs the command──> output ──> brevaron pipe
                          │
                          ├── prints shortened output ──> Claude Code ──> model provider
                          └── saves full output locally (optional, 7 days)
 ```
 
-- **Network:** none. Distill opens no sockets, makes no HTTP calls, and has no
+- **Network:** none. Brevaron opens no sockets, makes no HTTP calls, and has no
   telemetry, update checks, or crash reporting. You can verify this in the
   source. It starts no other programs.
-- **What leaves the machine:** nothing from Distill. Claude Code sends command
-  output to its model provider as it always does. Distill only makes that
+- **What leaves the machine:** nothing from Brevaron. Claude Code sends command
+  output to its model provider as it always does. Brevaron only makes that
   output shorter, so it reduces what is sent, but it does **not** detect or
   remove sensitive data. If a command prints PHI, the shortened output can
   still contain it.
 
 ## Data stored on disk
 
-All data lives under `~/.local/share/distill/` (or `$XDG_DATA_HOME/distill`).
+All data lives under `~/.local/share/brevaron/` (or `$XDG_DATA_HOME/brevaron`).
 
 | File | Contents | Permissions | Retention |
 |---|---|---|---|
@@ -49,34 +49,34 @@ All data lives under `~/.local/share/distill/` (or `$XDG_DATA_HOME/distill`).
 - **No arguments are logged.** The savings log records `grep`, never `grep
   'patient name' file.csv`.
 - Stored outputs are plain text, so they're protected by file permissions and
-  by full-disk encryption (FileVault on macOS), not by Distill.
+  by full-disk encryption (FileVault on macOS), not by Brevaron.
 
 ## Recommended settings for sensitive work
 
 If you run commands that may print PHI or secrets, turn off local storage in
-`~/.config/distill/config.toml`:
+`~/.config/brevaron/config.toml`:
 
 ```toml
 store = false        # don't keep full outputs on disk
 ```
 
-To skip Distill for a single command, run `DISTILL_RAW=1 <command>`. To skip
-it for a whole session, set `DISTILL_DISABLE=1`.
+To skip Brevaron for a single command, run `BREVARON_RAW=1 <command>`. To skip
+it for a whole session, set `BREVARON_DISABLE=1`.
 
 ## Safety properties
 
 - **It can't approve or run anything.** The hook never sends a decision, and
-  `distill pipe` only reads text.
+  `brevaron pipe` only reads text.
 - **Your permission rules see the original command.** It stays in the line word for
   word, so Claude Code checks it against your allow, ask and deny rules, wherever they
-  come from. We ran real Claude Code 2.1.358 with Distill's hook off and on, with a
+  come from. We ran real Claude Code 2.1.358 with Brevaron's hook off and on, with a
   deny and an ask rule for `git push`, from five places (user settings, project
   settings, `--settings`, and both kinds of company-managed settings), and 28
   ways to write the command. No command that was stopped with the hook off ran with the hook on.
   Claude Code's own limits stay the same: a rule on `git push` doesn't
-  stop `sh -c 'git push'`, with or without Distill.
+  stop `sh -c 'git push'`, with or without Brevaron.
 - **It adds two allow rules, for its own part only:** `Bash(set -o pipefail)` and
-  `Bash(distill pipe:*)`. `distill init claude` prints them, and `--uninstall`
+  `Bash(brevaron pipe:*)`. `brevaron init claude` prints them, and `--uninstall`
   removes them.
 - **Versions up to 0.2.1 had a hole here.** They wrapped the command in quotes, so
   some commands got past deny and ask rules. Update, and remove any allow rule for
@@ -94,7 +94,7 @@ it for a whole session, set `DISTILL_DISABLE=1`.
   alone; the test suite checks a list of these.
 - **It keeps the exit code.** The command runs in the agent's own shell, folder and
   environment. Two things do change: error output is merged into normal output, and
-  the output is no longer a terminal. If Distill hits an internal error, it prints
+  the output is no longer a terminal. If Brevaron hits an internal error, it prints
   the raw output.
 - **Errors are kept.** Lines that look like errors, warnings, failures or
   stack traces are protected from removal. The test suite checks this on

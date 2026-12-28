@@ -29,12 +29,16 @@ jobs:
       - name: Run it once (an Intel program needs Rosetta on an Apple runner)
         run: |
           if [ "${{ matrix.target }}" = x86_64-apple-darwin ]; then sudo softwareupdate --install-rosetta --agree-to-license >/dev/null; fi
-          target/${{ matrix.target }}/release/distill bench fixtures
-      - run: tar -czf distill-${{ matrix.target }}.tar.gz -C target/${{ matrix.target }}/release distill
+          target/${{ matrix.target }}/release/brevaron bench fixtures
+      - run: tar -czf brevaron-${{ matrix.target }}.tar.gz -C target/${{ matrix.target }}/release brevaron
+      - name: The same program under its old name, for installers from before the rename
+        run: |
+          cp target/${{ matrix.target }}/release/brevaron distill
+          tar -czf distill-${{ matrix.target }}.tar.gz distill
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: distill-${{ matrix.target }}
-          path: distill-${{ matrix.target }}.tar.gz
+          name: brevaron-${{ matrix.target }}
+          path: "*-${{ matrix.target }}.tar.gz"
           if-no-files-found: error
   draft:
     needs: build
@@ -46,7 +50,7 @@ jobs:
         with: { persist-credentials: false }
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with: { merge-multiple: true }
-      - run: sha256sum distill-*.tar.gz > SHA256SUMS && cat SHA256SUMS && test "$(wc -l < SHA256SUMS)" -eq 4
-      - run: gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --verify-tag --draft --title "$GITHUB_REF_NAME" --notes-file RELEASE_NOTES.md distill-*.tar.gz SHA256SUMS
+      - run: sha256sum brevaron-*.tar.gz distill-*.tar.gz > SHA256SUMS && cat SHA256SUMS && test "$(wc -l < SHA256SUMS)" -eq 8
+      - run: gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --verify-tag --draft --title "$GITHUB_REF_NAME" --notes-file RELEASE_NOTES.md brevaron-*.tar.gz distill-*.tar.gz SHA256SUMS
         env:
           GH_TOKEN: ${{ github.token }}

@@ -7,7 +7,7 @@
    are protected, uncertainty means pass-through, and the full output is
    always one command away.
 2. **Never get in the way of a rule.** The person's allow, ask and deny rules
-   must see the original command. If Distill can't be sure of that, it leaves
+   must see the original command. If Brevaron can't be sure of that, it leaves
    the command alone.
 3. **Be cheap.** The hook runs before *every* shell command, so it must decide
    in milliseconds and add nothing to the prompt.
@@ -17,16 +17,16 @@
 
 ### Add a filter behind the command
 
-Claude Code's `PreToolUse` hook can return `updatedInput`. Distill turns
+Claude Code's `PreToolUse` hook can return `updatedInput`. Brevaron turns
 `cargo test` into:
 
 ```
-set -o pipefail; cargo test 2>&1 | distill pipe cargo-test
+set -o pipefail; cargo test 2>&1 | brevaron pipe cargo-test
 ```
 
 The original command stays in the line word for word, unquoted. Claude Code splits
 the line and checks each part, so its own rule check sees `cargo test`, whatever
-file or flag the rule came from. Distill doesn't read or judge anyone's rules.
+file or flag the rule came from. Brevaron doesn't read or judge anyone's rules.
 
 Versions up to 0.2.1 wrapped the command in quotes (`distill run -- '…'`) and tried
 to repeat the agent's rule check themselves. That can't be made complete:
@@ -37,12 +37,12 @@ gone for a second reason: an allow rule for it allowed every command behind it.
 `set -o pipefail` keeps the exit code. Other ways to keep it (`$PIPESTATUS`,
 groups) make Claude Code ask every time.
 
-Distill's own two parts of the line need allow rules, which `init` adds and shows.
-`distill pipe` only reads text, so allowing it allows no command.
+Brevaron's own two parts of the line need allow rules, which `init` adds and shows.
+`brevaron pipe` only reads text, so allowing it allows no command.
 
 One setting works differently. `sandbox.excludedCommands` names commands that run
 outside Claude Code's sandbox, and it no longer matches once anything is added to the
-line. Distill looks for that list in the settings files and leaves those commands
+line. Brevaron looks for that list in the settings files and leaves those commands
 alone. A list passed with `--settings` is invisible to a hook. The command then stays
 inside the sandbox, which can make it fail but gives it no extra access.
 
@@ -52,14 +52,14 @@ has been shown in each of them.
 ### Never change the command
 
 Some tools get shorter output by adding flags (`pytest -q`, `jest --json`,
-`git status --porcelain`). Distill doesn't. The agent and the user approved a
+`git status --porcelain`). Brevaron doesn't. The agent and the user approved a
 specific command; that is what runs. All shortening happens on the output,
-and the full output is always one `distill show` away.
+and the full output is always one `brevaron show` away.
 
 ### Elide, don't drop
 
 `drop` rules are for pure noise. For long runs that might matter (a deleted
-file in a diff, passing output after a successful build) Distill uses
+file in a diff, passing output after a successful build) Brevaron uses
 `elide` and `success_keep`, which leave an exact recall pointer in place of
 what they remove. `fold_repeats` handles compiler error floods: identical
 notes and code frames keep one copy with a count, and every unique
@@ -97,13 +97,13 @@ with one line of context, up to 3× the budget, so a flood of 10,000 warnings
 still can't blow up the context. Every omitted span is marked with its exact
 line range.
 
-`distill bench` checks the guarantee: it lists each fixture's protected raw
+`brevaron bench` checks the guarantee: it lists each fixture's protected raw
 lines and verifies that each one appears in the output. CI runs it.
 
 ### Line provenance
 
 Every output line carries the number of the raw line it came from. That is
-what makes `… 84 lines omitted (distill show 3fa9c1 --lines 41-124)` exact,
+what makes `… 84 lines omitted (brevaron show 3fa9c1 --lines 41-124)` exact,
 and it is why recall can return a slice instead of the whole log.
 
 ### Token estimation

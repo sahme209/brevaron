@@ -1,8 +1,8 @@
-//! `distill init <agent>`: register the hook in an agent's config file.
+//! `brevaron init <agent>`: register the hook in an agent's config file.
 //!
-//! Only Claude Code can be set up in this version: there Distill's rewrite is
+//! Only Claude Code can be set up in this version: there Brevaron's rewrite is
 //! proven to leave the person's permission rules in charge. For every other
-//! agent `init` only removes what an older version of Distill put there.
+//! agent `init` only removes what an older version of Brevaron put there.
 //!
 //! Claude Code gets two things: the hook, and the two allow rules in
 //! `permissions::HELPER_RULES`, which `init` names out loud.
@@ -13,8 +13,8 @@
 //! Cursor and Copilot). The installer only ever adds or removes its own
 //! entry, keeps a backup, and writes atomically.
 
-use crate::config::home_dir;
-use crate::permissions::{claude_settings, HELPER_RULES};
+use crate::config::{home_dir, NAME, OLD_NAME};
+use crate::permissions::{claude_settings, HELPER_RULES, OLD_PIPE_RULE};
 use anyhow::{bail, Context, Result};
 use serde_json::{json, Map, Value};
 use std::path::PathBuf;
@@ -105,17 +105,26 @@ fn events_ptr(t: &Target) -> String {
 }
 
 fn hook_cmd(agent: &str) -> String {
-    format!("distill hook {agent}")
+    format!("brevaron hook {agent}")
 }
 
 fn is_ours(cmd: &str, agent: &str) -> bool {
-    cmd.trim_start_matches(['\'', '"']).contains("distill") && cmd.contains(&format!("hook {agent}"))
+    names_us(cmd) && cmd.contains(&format!("hook {agent}"))
+}
+
+/// A hook from before the rename, which calls the program `distill`.
+fn is_old(cmd: &str, agent: &str) -> bool {
+    is_ours(cmd, agent) && !cmd.contains(NAME)
+}
+
+fn names_us(cmd: &str) -> bool {
+    cmd.contains(NAME) || cmd.contains(OLD_NAME)
 }
 
 /// Someone else's command rewriter: `<tool> hook <agent>`, the shape these
 /// tools share, or a script named after rewriting.
 fn is_other_rewriter(cmd: &str, agent: &str) -> bool {
-    !cmd.contains("distill") && (cmd.contains(&format!(" hook {agent}")) || cmd.contains("rewrite"))
+    !names_us(cmd) && (cmd.contains(&format!(" hook {agent}")) || cmd.contains("rewrite"))
 }
 
 /// Every hook command registered under the target's event.
@@ -139,7 +148,7 @@ fn claude_entry() -> Value {
     json!({ "matcher": "Bash", "hooks": [ { "type": "command", "command": hook_cmd("claude") } ] })
 }
 
-const CLAUDE_ONLY: &str = "In this version Distill only works with Claude Code. It is switched off for every other agent until \
+const CLAUDE_ONLY: &str = "In this version Brevaron only works with Claude Code. It is switched off for every other agent until \
     it is proven there that your own permission rules always decide. Nothing was changed.";
 
 pub fn snippet(agent: &str) -> Result<String> {
@@ -151,19 +160,19 @@ pub fn snippet(agent: &str) -> Result<String> {
     Ok(format!("// {}\n{}", t.path.display(), serde_json::to_string_pretty(&root)?))
 }
 
-/// The hook, and every command it rewrites, call `distill` by name.
+/// The hook, and every command it rewrites, call `brevaron` by name.
 fn on_path() -> bool {
-    std::env::var_os("PATH").is_some_and(|p| std::env::split_paths(&p).any(|d| d.is_absolute() && d.join("distill").is_file()))
+    std::env::var_os("PATH").is_some_and(|p| std::env::split_paths(&p).any(|d| d.is_absolute() && d.join("brevaron").is_file()))
 }
 
 pub fn install(agent: &str, uninstall: bool, force: bool, rules_only: bool) -> Result<()> {
     if agent != "claude" && !uninstall {
-        bail!("{CLAUDE_ONLY}\nTo remove what an older version set up: distill init {agent} --uninstall");
+        bail!("{CLAUDE_ONLY}\nTo remove what an older version set up: brevaron init {agent} --uninstall");
     }
     if !uninstall && !force && !on_path() {
         let exe = std::env::current_exe().ok();
-        let dir = exe.as_deref().and_then(|p| p.parent()).map_or_else(|| "the folder distill is in".into(), |d| d.display().to_string());
-        bail!("your terminal can't find `distill` by name yet, and the hook needs that. Nothing was changed.\nAdd {dir} to your PATH, open a new terminal, and run this again.");
+        let dir = exe.as_deref().and_then(|p| p.parent()).map_or_else(|| "the folder brevaron is in".into(), |d| d.display().to_string());
+        bail!("your terminal can't find `brevaron` by name yet, and the hook needs that. Nothing was changed.\nAdd {dir} to your PATH, open a new terminal, and run this again.");
     }
     match agent {
         "vibe" => return uninstall_vibe(),
@@ -182,15 +191,18 @@ pub fn install(agent: &str, uninstall: bool, force: bool, rules_only: bool) -> R
     }
 
     let existing = hook_commands(&root, &t);
-    let hooked = existing.iter().any(|c| is_ours(c, agent));
+    let hooked = existing.iter().any(|c| is_ours(c, agent) && !is_old(c, agent));
+    // Set up under the old name: swap that hook and its rule for the new ones.
+    let old = existing.iter().any(|c| is_old(c, agent));
     let rules = allow_rules(&root);
     let has = |r: &str| rules.iter().any(|x| x == r);
     let missing: Vec<&str> = if agent == "claude" { HELPER_RULES.into_iter().filter(|r| !has(r)).collect() } else { Vec::new() };
-    let installed = hooked || (agent == "claude" && missing.len() < HELPER_RULES.len());
+    let installed = hooked || old || has(OLD_PIPE_RULE) || (agent == "claude" && missing.len() < HELPER_RULES.len());
     let add_hook = !hooked && !rules_only;
+    let swap = old && !rules_only && !uninstall;
     if !uninstall {
-        if !add_hook && missing.is_empty() {
-            println!("Distill is already set up in {}", path.display());
+        if !add_hook && !swap && missing.is_empty() {
+            println!("Brevaron is already set up in {}", path.display());
             return Ok(());
         }
         let rewriters: Vec<&String> = existing.iter().filter(|c| is_other_rewriter(c, agent)).collect();
@@ -202,12 +214,12 @@ pub fn install(agent: &str, uninstall: bool, force: bool, rules_only: bool) -> R
             );
         }
     } else if !installed {
-        println!("Distill hook is not installed in {}", path.display());
+        println!("Brevaron hook is not installed in {}", path.display());
         return Ok(());
     }
 
     if path.exists() {
-        let backup = path.with_extension("json.distill-backup");
+        let backup = path.with_extension("json.brevaron-backup");
         std::fs::copy(path, &backup).with_context(|| format!("backing up to {}", backup.display()))?;
         println!("Backup: {}", backup.display());
     }
@@ -216,7 +228,7 @@ pub fn install(agent: &str, uninstall: bool, force: bool, rules_only: bool) -> R
     for (k, v) in t.root_defaults.as_object().unwrap() {
         obj.entry(k.clone()).or_insert(v.clone());
     }
-    if hooked || add_hook {
+    if hooked || old || add_hook {
         let hooks = if t.events_at_root { &mut root } else { obj.entry("hooks").or_insert_with(|| json!({})) };
         if !hooks.is_object() {
             bail!("`hooks` in {} is not an object; not touching it", path.display());
@@ -226,14 +238,17 @@ pub fn install(agent: &str, uninstall: bool, force: bool, rules_only: bool) -> R
             bail!("`hooks.{}` in {} is not an array; not touching it", t.event, path.display());
         };
 
-        if uninstall {
-            list.retain(|e| !e.get("command").and_then(Value::as_str).is_some_and(|c| is_ours(c, agent)));
+        if uninstall || swap {
+            let gone = |c: &str| if uninstall { is_ours(c, agent) } else { is_old(c, agent) };
+            list.retain(|e| !e.get("command").and_then(Value::as_str).is_some_and(gone));
             for e in list.iter_mut() {
                 if let Some(hs) = e.get_mut("hooks").and_then(Value::as_array_mut) {
-                    hs.retain(|h| !h.get("command").and_then(Value::as_str).is_some_and(|c| is_ours(c, agent)));
+                    hs.retain(|h| !h.get("command").and_then(Value::as_str).is_some_and(gone));
                 }
             }
             list.retain(|e| e.get("hooks").and_then(Value::as_array).is_none_or(|h| !h.is_empty()));
+        }
+        if uninstall {
             if list.is_empty() {
                 hooks.as_object_mut().unwrap().remove(t.event);
             }
@@ -245,12 +260,15 @@ pub fn install(agent: &str, uninstall: bool, force: bool, rules_only: bool) -> R
         }
     }
     if uninstall && agent == "claude" {
-        remove_rules(&mut root);
+        remove_rules(&mut root, &[HELPER_RULES[0], HELPER_RULES[1], OLD_PIPE_RULE]);
     } else {
+        if swap {
+            remove_rules(&mut root, &[OLD_PIPE_RULE]);
+        }
         add_rules(&mut root, &missing).with_context(|| format!("{}: not touching it", path.display()))?;
     }
 
-    // A file Distill created and emptied again is removed entirely.
+    // A file Brevaron created and emptied again is removed entirely.
     let leftover = root.as_object().is_some_and(|o| o.keys().all(|k| t.root_defaults.get(k).is_some()));
     if uninstall && leftover && agent == "copilot" {
         std::fs::remove_file(path)?;
@@ -262,24 +280,27 @@ pub fn install(agent: &str, uninstall: bool, force: bool, rules_only: bool) -> R
         std::fs::create_dir_all(dir)?;
     }
     let text = serde_json::to_string_pretty(&root)? + "\n";
-    let tmp = path.with_extension("json.distill-tmp");
+    let tmp = path.with_extension("json.brevaron-tmp");
     write_private(&tmp, path, &text)?;
     std::fs::rename(&tmp, path)?;
     if uninstall {
-        println!("Removed the Distill hook from {}", path.display());
+        println!("Removed the Brevaron hook from {}", path.display());
     } else {
+        if swap {
+            println!("Took out the hook and rule from when this was called Distill.");
+        }
         if add_hook {
-            println!("Installed the Distill hook in {}", path.display());
+            println!("Installed the Brevaron hook in {}", path.display());
         }
         if !missing.is_empty() {
             println!("Added {} to your allow rules in {}:", if missing.len() == 1 { "one rule" } else { "two rules" }, path.display());
             for m in &missing {
                 println!("  {m}");
             }
-            println!("They cover only what Distill adds around a command: a shell option, and a program that shortens text.");
+            println!("They cover only what Brevaron adds around a command: a shell option, and a program that shortens text.");
             println!("They allow no command by themselves. Your own rules still decide about every command.");
         }
-        println!("New Claude Code sessions will distill shell output. Check with: distill rewrite 'git status'");
+        println!("New Claude Code sessions will shorten shell output. Check with: brevaron rewrite 'git status'");
     }
     Ok(())
 }
@@ -302,11 +323,11 @@ fn add_rules(root: &mut Value, rules: &[&str]) -> Result<()> {
 }
 
 /// Taking an allow rule away can only lead to more questions, never fewer.
-fn remove_rules(root: &mut Value) {
+fn remove_rules(root: &mut Value, rules: &[&str]) {
     let Some(perms) = root.get_mut("permissions").and_then(Value::as_object_mut) else { return };
     if let Some(allow) = perms.get_mut("allow").and_then(Value::as_array_mut) {
         let before = allow.len();
-        allow.retain(|v| !v.as_str().is_some_and(|r| HELPER_RULES.contains(&r)));
+        allow.retain(|v| !v.as_str().is_some_and(|r| rules.contains(&r)));
         if allow.is_empty() && before > 0 {
             perms.remove("allow");
         }
@@ -355,14 +376,14 @@ fn uninstall_vibe() -> Result<()> {
     toml::from_str::<toml::Value>(&text).with_context(|| format!("{} is not valid TOML; not touching it", path.display()))?;
     let (head, chunks) = vibe_chunks(&text);
     if !chunks.iter().any(|c| vibe_is_ours(c)) {
-        println!("Distill hook is not installed in {}", path.display());
+        println!("Brevaron hook is not installed in {}", path.display());
         return Ok(());
     }
     let kept: String = chunks.into_iter().filter(|c| !vibe_is_ours(c)).collect();
     let new = head + &kept;
     toml::from_str::<toml::Value>(&new).context("internal error: edited hooks.toml would not parse")?;
     write_with_backup(&path, &new, "toml")?;
-    println!("Removed the Distill hook from {}", path.display());
+    println!("Removed the Brevaron hook from {}", path.display());
     Ok(())
 }
 
@@ -372,7 +393,7 @@ fn uninstall_antigravity() -> Result<()> {
     let dir = home_dir().context("HOME is unset")?.join(".gemini/config/plugins/distill");
     let (plugin, hooks) = (dir.join("plugin.json"), dir.join("hooks.json"));
     if !std::fs::read_to_string(&plugin).is_ok_and(|t| t.contains("\"name\": \"distill\"")) {
-        println!("Distill plugin is not installed in {}", dir.display());
+        println!("Brevaron plugin is not installed in {}", dir.display());
         return Ok(());
     }
     for f in [&plugin, &hooks] {
@@ -381,7 +402,7 @@ fn uninstall_antigravity() -> Result<()> {
         }
     }
     let _ = std::fs::remove_dir(&dir); // only if now empty
-    println!("Removed the Distill plugin from {}", dir.display());
+    println!("Removed the Brevaron plugin from {}", dir.display());
     Ok(())
 }
 
@@ -401,14 +422,14 @@ fn write_private(tmp: &std::path::Path, original: &std::path::Path, text: &str) 
 
 fn write_with_backup(path: &std::path::Path, text: &str, ext: &str) -> Result<()> {
     if path.exists() {
-        let backup = path.with_extension(format!("{ext}.distill-backup"));
+        let backup = path.with_extension(format!("{ext}.brevaron-backup"));
         std::fs::copy(path, &backup).with_context(|| format!("backing up to {}", backup.display()))?;
         println!("Backup: {}", backup.display());
     }
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir)?;
     }
-    let tmp = path.with_extension(format!("{ext}.distill-tmp"));
+    let tmp = path.with_extension(format!("{ext}.brevaron-tmp"));
     write_private(&tmp, path, text)?;
     std::fs::rename(&tmp, path)?;
     Ok(())

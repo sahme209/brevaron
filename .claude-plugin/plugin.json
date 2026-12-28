@@ -1,11 +1,11 @@
 {
-  "name": "distill",
-  "displayName": "Distill",
-  "version": "0.2.2",
+  "name": "brevaron",
+  "displayName": "Brevaron",
+  "version": "0.3.0",
   "description": "Shortens what shell commands print before Claude reads it. Every error line is kept, and the full output is one command away.",
   "author": { "name": "Vision XIX Labs", "url": "https://visionxixlabs.com" },
-  "homepage": "https://github.com/sahme209/distill",
-  "repository": "https://github.com/sahme209/distill",
+  "homepage": "https://github.com/sahme209/brevaron",
+  "repository": "https://github.com/sahme209/brevaron",
   "license": "MIT",
   "keywords": ["shell", "output", "context", "tests", "logs"]
 }
