@@ -125,7 +125,7 @@ fn init_patches_and_unpatches_settings() {
     let claude = h.join("claude");
     std::fs::create_dir_all(&claude).unwrap();
     let settings = claude.join("settings.json");
-    std::fs::write(&settings, r#"{"theme":"dark","hooks":{"PreToolUse":[{"matcher":"Bash","hooks":[{"type":"command","command":"rtk hook claude"}]}]}}"#).unwrap();
+    std::fs::write(&settings, r#"{"theme":"dark","hooks":{"PreToolUse":[{"matcher":"Bash","hooks":[{"type":"command","command":"othertool hook claude"}]}]}}"#).unwrap();
 
     let run = |args: &[&str]| {
         Command::new(env!("CARGO_BIN_EXE_distill"))
@@ -137,7 +137,7 @@ fn init_patches_and_unpatches_settings() {
             .unwrap()
     };
     let o = run(&["init", "claude"]);
-    assert!(!o.status.success(), "refuses to stack on top of RTK");
+    assert!(!o.status.success(), "refuses to stack on top of another rewriter");
 
     std::fs::write(&settings, r#"{"theme":"dark"}"#).unwrap();
     assert!(run(&["init", "claude"]).status.success());

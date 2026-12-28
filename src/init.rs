@@ -139,6 +139,12 @@ fn is_ours(cmd: &str, agent: &str) -> bool {
     cmd.trim_start_matches(['\'', '"']).contains("distill") && cmd.contains(&format!("hook {agent}"))
 }
 
+/// Someone else's command rewriter: `<tool> hook <agent>`, the shape these
+/// tools share, or a script named after rewriting.
+fn is_other_rewriter(cmd: &str, agent: &str) -> bool {
+    !cmd.contains("distill") && (cmd.contains(&format!(" hook {agent}")) || cmd.contains("rewrite"))
+}
+
 /// Every hook command registered under the target's event.
 fn hook_commands(root: &Value, t: &Target) -> Vec<String> {
     let list = root.pointer(&events_ptr(t)).and_then(Value::as_array).cloned().unwrap_or_default();
@@ -221,12 +227,11 @@ pub fn install(agent: &str, uninstall: bool, force: bool) -> Result<()> {
             println!("Distill hook is already installed in {}", path.display());
             return Ok(());
         }
-        let rewriters: Vec<&String> = existing.iter().filter(|c| c.contains("rtk")).collect();
+        let rewriters: Vec<&String> = existing.iter().filter(|c| is_other_rewriter(c, agent)).collect();
         if !rewriters.is_empty() && !force {
             bail!(
                 "another command-rewriting hook is installed ({}). Two rewriters on the same \
-                 command fight each other. Remove it first (for RTK: `rtk init --uninstall` for that \
-                 agent), or pass --force to install anyway.",
+                 command fight each other. Remove it first, or pass --force to install anyway.",
                 rewriters.iter().map(|s| s.as_str()).collect::<Vec<_>>().join(", ")
             );
         }
@@ -354,8 +359,8 @@ fn install_vibe(uninstall: bool, force: bool) -> Result<()> {
             println!("Distill hook is already installed in {}", path.display());
             return Ok(());
         }
-        if text.contains("rtk hook") && !force {
-            bail!("another command-rewriting hook (RTK) is installed in {}. Remove it first (`rtk init --uninstall`), or pass --force.", path.display());
+        if chunks.iter().any(|c| c.lines().any(|l| l.trim_start().starts_with("command") && is_other_rewriter(l, "vibe"))) && !force {
+            bail!("another command-rewriting hook is installed in {}. Remove it first, or pass --force.", path.display());
         }
         let mut t = text.clone();
         if !t.is_empty() && !t.ends_with('\n') {

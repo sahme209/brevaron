@@ -47,7 +47,7 @@ captures, 2 hand-written in the same shape; see [fixtures/README.md](fixtures/RE
 | git-status | `git status` | 173 | 44 | 75% | – |
 | grep-recursive | `grep -rn "fn new" …` | 12,993 | 4,106 | 68% | – |
 | jest-fail | `npx jest --verbose` | 1,161 | 336 | 71% | 4/4 |
-| ls-long | `ls -la /opt/homebrew/bin` | 5,758 | 1,339 | 77% | – |
+| ls-long | `ls -la /opt/homebrew/bin` | 5,720 | 1,339 | 77% | – |
 | make-fail | `make` (clang, 12 warnings, 3 errors) | 1,356 | 604 | 55% | 29/29 |
 | npm-install | `npm install` | 553 | 73 | 87% | – |
 | pip-install | `pip install …` | 1,179 | 134 | 89% | – |
@@ -55,7 +55,7 @@ captures, 2 hand-written in the same shape; see [fixtures/README.md](fixtures/RE
 | swift-build-fail | `swift build` | 2,702 | 713 | 74% | 10/10 |
 | swift-error-flood | `swift test` (30 repeated errors) | 18,476 | 3,202 | 83% | 64/64 |
 | swift-test-fail | `swift test` | 1,854 | 414 | 78% | 8/8 |
-| **Total** | | **72,865** | **17,494** | **76%** | **128/128** |
+| **Total** | | **72,827** | **17,494** | **76%** | **128/128** |
 
 - **Every error line survives.** The test suite fails if a single protected
   line goes missing from any fixture, so this can't silently regress.
@@ -72,19 +72,6 @@ captures, 2 hand-written in the same shape; see [fixtures/README.md](fixtures/RE
   line around each change (what `git diff -U1` prints, with exact `@@` line
   numbers; pass `-U3` or `-W` yourself to get more), shortens long deleted
   runs, and budgets very long diffs.
-
-### Against RTK
-
-Same inputs, same scoring, RTK 1.3.0. Full method, per-command tables and
-where RTK still wins: [docs/COMPARISON.md](docs/COMPARISON.md).
-
-| | Distill | RTK |
-|---|---:|---:|
-| Tokens saved, recorded outputs (9 comparable) | **81%** | 8% |
-| Tokens saved, live commands in a real repo (8) | **86%** | 79% |
-| Error lines kept | **116/116** | 109/116 |
-| Hook time, median | **11 ms** | 32 ms |
-| Changes the command you approved | **never** | often |
 
 ## How it works
 
@@ -123,13 +110,9 @@ output is printed, and the command's exit code is always passed through.
 
 ## What makes it different
 
-Distill was inspired by [RTK](https://github.com/rtk-ai/rtk), which showed
-that shell-output compression for agents is worth doing. Distill is a separate
-implementation, written from scratch, with different design choices:
-
 | | Distill |
 |---|---|
-| **Runs your exact command** | Distill never adds, removes or changes an argument. It only shortens what the command prints. (RTK rewrites many commands, e.g. `pytest -v` → `pytest --tb=short -q -rxX -v`, `jest` → `jest --json`.) |
+| **Runs your exact command** | Distill never adds, removes or changes an argument. It only shortens what the command prints. |
 | **Error safety** | A checked guarantee: protected lines survive every rule and budget, and CI fails if a fixture loses one. |
 | **Recall** | Every omitted span names its exact line range. `distill show <id> --lines A-B` or `--grep REGEX` fetches just that part. |
 | **Prompt overhead** | None. No instruction file is added to `CLAUDE.md`/`AGENTS.md`; the footer explains itself the moment it appears. |
@@ -188,7 +171,7 @@ covered by tests, but hasn't been tried in that agent by hand yet. With
 Gemini CLI, you'll be asked to confirm each rewritten command, because
 Distill never tells an agent to approve one.
 
-If another rewriting hook such as RTK is installed, `init` refuses to stack on
+If another rewriting hook is installed, `init` refuses to stack on
 top of it. Two hooks rewriting the same command fight each other. Remove the
 other one first, or pass `--force`. `--print` shows the snippet without
 writing anything.
@@ -279,9 +262,8 @@ src/
   tokens.rs    fast token estimator
 filters/       built-in filter packs (embedded at compile time)
 fixtures/      recorded command outputs used by `distill bench` and CI
-scripts/       compare-rtk.sh: reproduce docs/COMPARISON.md
 tests/cli.rs   end-to-end tests against the real binary
-docs/          design notes, filter guide, RTK comparison, sample report
+docs/          design notes, filter guide, sample report
 ```
 
 ## Development

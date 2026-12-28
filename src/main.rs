@@ -112,7 +112,7 @@ enum Cmd {
         /// Remove the hook instead
         #[arg(long)]
         uninstall: bool,
-        /// Install even if another rewriting hook (e.g. RTK) is present
+        /// Install even if another command-rewriting hook is present
         #[arg(long)]
         force: bool,
         /// Only print the settings snippet

@@ -19,5 +19,3 @@ then the raw output.
 
 `distill bench fixtures` measures them; the test suite fails if any
 protected (error-like) line is missing from a distilled result.
-`scripts/compare-rtk.sh fixtures` runs the same files through RTK (see
-`docs/COMPARISON.md`).
