@@ -108,8 +108,8 @@ it for a whole session, set `BREVARON_DISABLE=1`.
 - Direct dependencies: `anyhow`, `clap`, `regex`, `serde`, `serde_json`,
   `toml`. All are widely used, and all versions are pinned in `Cargo.lock`.
 - Every dependency is MIT, Apache-2.0 or Unlicense licensed.
-- `cargo audit` (RustSec advisory database): no known vulnerabilities as of
-  2026-12-03. Re-run it before each release:
+- Every version in `Cargo.lock` was compared with the RustSec advisory database on
+  2026-12-28: no open entries. Run `cargo audit` before each release:
 
   ```bash
   cargo install cargo-audit

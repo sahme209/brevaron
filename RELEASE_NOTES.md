@@ -17,6 +17,7 @@ Coming from 0.2.1 or older? Please update now. In those versions, with the hook 
 - Your settings and saved outputs stay in the folders you have. `DISTILL_RAW`, `DISTILL_DISABLE` and `DISTILL_HOME` still work.
 - The Claude Code plugin is now `brevaron`. See the README.
 - Fixed: `init` could make a private Claude Code settings file readable by other people on the same computer. It now keeps the file's permissions. If you share a computer and ran `distill init`, check yours with `ls -l ~/.claude/settings.json`; `chmod 600 ~/.claude/settings.json` makes it private again.
+- Updated `serde_json` to 1.0.157, which closes three public security entries (RUSTSEC-2026-0649, 0650 and 0659). Distill 0.2.2 doesn't use the affected parts.
 
 ### Good to know
 
