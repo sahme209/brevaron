@@ -203,6 +203,23 @@ Undo:
 distill init claude --uninstall
 ```
 
+### As a Claude Code plugin
+
+```
+/plugin install distill --marketplace sahme209/distill
+/distill:setup
+```
+
+The first line adds the plugin. The second installs the program with the script
+above, after asking you. The plugin runs two small scripts on your computer:
+[one](hooks/check.sh) tells you at the start of a session if the program is
+missing, and [one](hooks/shorten.sh) asks Distill whether a command's output can
+be shortened. They send nothing anywhere and never approve a command. Without
+the program, or if you already ran `distill init claude`, the plugin leaves
+your commands alone.
+
+To remove everything, type `/distill:remove`, then `/plugin uninstall distill`.
+
 ## Commands
 
 | Command | What it does |
