@@ -22,7 +22,8 @@ pub struct Record {
     pub project: String,
     /// Which command it was (`"git log"`, `"pytest"`), without arguments.
     pub cmd: String,
-    pub exit: i32,
+    /// Unknown for commands distilled through `distill pipe`.
+    pub exit: Option<i32>,
     pub raw_tokens: usize,
     pub out_tokens: usize,
     pub raw_lines: usize,

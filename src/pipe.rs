@@ -1,4 +1,6 @@
-//! `distill run`: execute a command, distill its output, keep the original.
+//! `distill pipe`: read a command's output, print the distilled version, keep
+//! the original. Distill never runs a command itself: the agent's own shell
+//! does, so the agent's permission rules always see the real command.
 
 use crate::config::Config;
 use crate::engine::{render, Compiled};
@@ -7,7 +9,6 @@ use crate::store::{self, Record};
 use crate::tokens::estimate;
 use anyhow::Result;
 use std::io::{Read, Write};
-use std::process::{Command, Stdio};
 use std::time::Instant;
 
 /// Outputs larger than this are stored and filtered only up to this size.
@@ -26,7 +27,7 @@ pub struct Distilled {
 
 /// Distill `raw` with `spec`. When `save` is set and the result is worth it,
 /// the raw output is stored so the agent can recall it.
-pub fn distill(cfg: &Config, spec: &FilterSpec, raw_bytes: &[u8], exit: i32, save: bool) -> Result<Distilled> {
+pub fn distill(cfg: &Config, spec: &FilterSpec, raw_bytes: &[u8], exit: Option<i32>, save: bool) -> Result<Distilled> {
     let raw = String::from_utf8_lossy(raw_bytes);
     let raw_tokens = estimate(&raw);
     let raw_lines = raw.lines().count();
@@ -62,90 +63,76 @@ pub fn distill(cfg: &Config, spec: &FilterSpec, raw_bytes: &[u8], exit: i32, sav
     Ok(Distilled { out_lines: lines.len(), text, raw_tokens, out_tokens, raw_lines, id, changed: true })
 }
 
-/// Run `cmd` through `/bin/sh`, merging stderr into stdout (the agent sees
-/// them combined anyway), then print the distilled result. Returns the
-/// command's exit code.
-pub fn run(reg: &Registry, cfg: &Config, cmd: &str, filter: Option<&str>) -> i32 {
-    let analysis = crate::shell::analyze(cmd);
-    let spec = match filter {
-        Some(name) => reg.get(name),
-        None => analysis.as_ref().and_then(|a| reg.find(a)),
-    }
-    .or_else(|| reg.get("generic"));
-
-    let started = Instant::now();
-    let script = format!("{{ {cmd}\n}} 2>&1");
-    let child = Command::new("/bin/sh")
-        .arg("-c")
-        .arg(&script)
-        .stdin(Stdio::inherit())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::inherit())
-        .env("DISTILL_ACTIVE", "1")
-        .spawn();
-    let mut child = match child {
-        Ok(c) => c,
-        Err(e) => {
-            eprintln!("distill: cannot start /bin/sh: {e}");
-            return 127;
-        }
-    };
-
+/// Distill whatever arrives on stdin with the named filter. Always reads to
+/// the end, so the command before the pipe is never cut off, and always
+/// returns 0: with `set -o pipefail` the command's own exit code is the one
+/// the agent sees. Any problem means "print the output as it came".
+pub fn pipe(reg: &Registry, cfg: &Config, filter: &str) -> i32 {
     let mut raw = Vec::new();
-    if let Some(mut out) = child.stdout.take() {
-        let mut buf = [0u8; 64 * 1024];
-        loop {
-            match out.read(&mut buf) {
-                Ok(0) => break,
-                Ok(n) => {
-                    if raw.len() < MAX_CAPTURE {
-                        raw.extend_from_slice(&buf[..n.min(MAX_CAPTURE - raw.len())]);
-                    }
-                }
-                Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
-                Err(_) => break,
+    let mut truncated = false;
+    let mut stdin = std::io::stdin().lock();
+    let mut buf = [0u8; 64 * 1024];
+    let mut stdout = std::io::stdout().lock();
+    loop {
+        match stdin.read(&mut buf) {
+            Ok(0) => break,
+            Ok(n) if truncated => {
+                let _ = stdout.write_all(&buf[..n]);
             }
+            Ok(n) => {
+                raw.extend_from_slice(&buf[..n]);
+                if raw.len() > MAX_CAPTURE {
+                    // Too big to hold: stop filtering and pass everything on.
+                    truncated = true;
+                    let _ = stdout.write_all(&raw);
+                    raw = Vec::new();
+                }
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(_) => break,
         }
     }
-    let code = match child.wait() {
-        Ok(status) => exit_code(status),
-        Err(_) => 1,
-    };
-    let cmd_ms = started.elapsed().as_millis() as u64;
+    if truncated {
+        let _ = stdout.flush();
+        return 0;
+    }
 
     let t = Instant::now();
+    let spec = reg.get(filter).or_else(|| reg.get("generic"));
     // A bug in a filter must never cost the user their output: catch panics
     // and fall back to the raw bytes.
     let result = spec.map(|s| {
-        let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| distill(cfg, s, &raw, code, true)))
+        let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| distill(cfg, s, &raw, None, true)))
             .unwrap_or_else(|_| Err(anyhow::anyhow!("internal error")));
         (s, r)
     });
-    let mut stdout = std::io::stdout().lock();
     match result {
+        // Untouched output goes out byte for byte, also when it isn't UTF-8.
         Some((s, Ok(d))) => {
-            let _ = stdout.write_all(d.text.as_bytes());
+            let _ = stdout.write_all(if d.changed { d.text.as_bytes() } else { &raw });
             let _ = stdout.flush();
             if d.changed {
                 store::maybe_prune(cfg);
+            }
+            if raw.is_empty() {
+                return 0;
             }
             let _ = store::append(&Record {
                 ts: store::now(),
                 id: d.id,
                 filter: s.name.clone(),
                 project: store::project_name(),
-                cmd: crate::filters::command_label(s, analysis.as_ref()),
-                exit: code,
+                cmd: s.name.clone(),
+                exit: None,
                 raw_tokens: d.raw_tokens,
                 out_tokens: d.out_tokens,
                 raw_lines: d.raw_lines,
                 out_lines: d.out_lines,
                 overhead_us: t.elapsed().as_micros() as u64,
-                cmd_ms,
+                cmd_ms: 0,
             });
         }
         other => {
-            // Never lose output because of a Distill problem.
             let _ = stdout.write_all(&raw);
             let _ = stdout.flush();
             if let Some((s, Err(e))) = other {
@@ -153,16 +140,5 @@ pub fn run(reg: &Registry, cfg: &Config, cmd: &str, filter: Option<&str>) -> i32
             }
         }
     }
-    code
-}
-
-#[cfg(unix)]
-fn exit_code(status: std::process::ExitStatus) -> i32 {
-    use std::os::unix::process::ExitStatusExt;
-    status.code().unwrap_or_else(|| 128 + status.signal().unwrap_or(1))
-}
-
-#[cfg(not(unix))]
-fn exit_code(status: std::process::ExitStatus) -> i32 {
-    status.code().unwrap_or(1)
+    0
 }

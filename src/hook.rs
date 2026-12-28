@@ -1,25 +1,21 @@
-//! Agent hooks. A hook only *rewrites* a command (`git status` ->
-//! `distill run -- 'git status'`). It never approves a command on its own:
-//! every agent's normal approval rules, prompts and sandbox still apply to
-//! the rewritten command, and a command is only rewritten when those rules
-//! give it the same verdict as the original (see `permissions.rs`).
+//! Agent hooks. A hook only adds a filter behind a command:
 //!
-//! Supported hosts and their wire formats:
+//! ```text
+//! cargo test   ->   set -o pipefail; cargo test 2>&1 | distill pipe cargo-test
+//! ```
 //!
-//! | agent   | event       | shell tool                        | rewrite reply |
-//! |---------|-------------|-----------------------------------|---------------|
-//! | claude  | PreToolUse  | `Bash`                            | `hookSpecificOutput.updatedInput` |
-//! | codex   | PreToolUse  | `Bash`                            | same, plus the protocol-required `permissionDecision: "allow"` (Codex rejects `updatedInput` without it; its approval and sandbox checks run afterwards on the rewritten command) |
-//! | copilot | PreToolUse  | `Bash`, `bash`, `run_in_terminal` | `hookSpecificOutput.updatedInput`; camelCase CLI schema gets `modifiedArgs` |
-//! | cursor  | preToolUse  | `Shell` (`tool_input.command`)    | `updated_input`, no `permission` field |
-//! | gemini  | BeforeTool  | `run_shell_command`               | `decision: "ask_user"` + `hookSpecificOutput.tool_input` |
-//! | droid   | PreToolUse  | `Execute`                         | `hookSpecificOutput.updatedInput`, no decision |
-//! | trae    | PreToolUse  | `RunCommand`                      | `hookSpecificOutput.updatedInput`, no decision |
-//! | vibe    | pre_tool    | `bash`, `file_system.bash`        | `hook_specific_output.tool_input` |
-//! | antigravity | PreToolUse | `toolCall.name == run_command` | `overwrite.CommandLine`; `decision: "allow"` is the protocol's "don't block" (Antigravity's own permission check runs afterwards) |
+//! The command itself stays in the line word for word, unquoted and
+//! unwrapped, and the agent's own shell runs it. So the agent checks the real
+//! command against the person's rules, wherever those rules come from. The
+//! hook never sends a decision: it can't approve, refuse or ask.
+//!
+//! Only Claude Code gets the rewrite. The other agents' ways of checking a
+//! piped command haven't been proven yet, so for them the hook answers "no
+//! change" (an older version of Distill may have installed it there).
 
 use crate::filters::Registry;
-use crate::shell::{analyze, quote};
+use crate::permissions::helper_rules_present;
+use crate::shell::analyze;
 use serde_json::{json, Value};
 use std::io::Read;
 
@@ -27,19 +23,25 @@ pub const AGENTS: [&str; 9] = [
     "claude", "codex", "copilot", "cursor", "gemini", "droid", "trae", "vibe", "antigravity",
 ];
 
-/// The command Distill should rewrite `cmd` to, if any.
+const PREFIX: &str = "set -o pipefail; ";
+
+/// What Distill turns `cmd` into, if any filter applies.
 pub fn rewrite(reg: &Registry, cmd: &str) -> Option<String> {
     if std::env::var_os("DISTILL_DISABLE").is_some_and(|v| v != "0") {
         return None;
     }
     let a = analyze(cmd)?;
-    reg.find(&a)?;
-    // `distill run` uses a fresh /bin/sh, which has none of the agent shell's
-    // functions or aliases. Only wrap programs that really exist on disk.
+    let filter = &reg.find(&a)?.name;
+    // The name becomes part of a shell line.
+    if filter.is_empty() || !filter.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_') || filter.starts_with('-') {
+        return None;
+    }
+    // A shell function (nvm, conda) may have to change the shell it runs in,
+    // which a pipe would prevent. Only touch programs that exist on disk.
     if !is_executable_program(&a.words[0]) {
         return None;
     }
-    Some(format!("{} run -- {}", self_command(), quote(cmd.trim())))
+    Some(format!("{PREFIX}{} 2>&1 | distill pipe {filter}", cmd.trim()))
 }
 
 fn is_executable_program(prog: &str) -> bool {
@@ -61,20 +63,17 @@ fn is_executable_program(prog: &str) -> bool {
     std::env::var_os("PATH").is_some_and(|path| std::env::split_paths(&path).any(|d| runnable(&d.join(prog))))
 }
 
-/// `distill` when the running binary is the one on PATH, else its full path.
-fn self_command() -> String {
-    let Ok(exe) = std::env::current_exe() else { return "distill".into() };
-    let on_path = std::env::var_os("PATH").is_some_and(|p| {
-        std::env::split_paths(&p).any(|d| {
-            let c = d.join("distill");
-            c.is_file() && std::fs::canonicalize(&c).ok() == std::fs::canonicalize(&exe).ok()
-        })
-    });
-    if on_path {
-        "distill".into()
-    } else {
-        quote(&exe.to_string_lossy())
-    }
+/// Is `distill` on PATH this very program? The rewritten line calls it by name.
+pub fn on_path_as_distill() -> bool {
+    let Some(exe) = std::env::current_exe().ok().and_then(|e| std::fs::canonicalize(e).ok()) else { return false };
+    std::env::var_os("PATH").is_some_and(|p| {
+        // The first `distill` on PATH is the one a shell would run.
+        std::env::split_paths(&p)
+            .map(|d| d.join("distill"))
+            .find(|c| c.is_file())
+            .and_then(|c| std::fs::canonicalize(c).ok())
+            .is_some_and(|c| c == exe)
+    })
 }
 
 /// Hook entry point: event JSON on stdin, reply JSON (or nothing) on stdout.
@@ -86,229 +85,110 @@ pub fn run(agent: &str, reg: &Registry) -> i32 {
         return 0;
     }
     let input = input.trim_start_matches('\u{feff}').trim();
-    let reply = serde_json::from_str::<Value>(input).ok().and_then(|ev| {
-        let cwd = ev.get("cwd").and_then(Value::as_str).map(std::path::PathBuf::from);
-        // Only rewrite when the agent's own permission rules would decide
-        // the same for the rewritten command as for the original.
-        let relay = crate::config::Config::load().relay_allow_rules;
-        let rw = |c: &str| {
-            let new = rewrite(reg, c)?;
-            match crate::permissions::decide(agent, cwd.as_deref(), c, &new, relay) {
-                crate::permissions::Decision::Skip => None,
-                crate::permissions::Decision::Rewrite => Some((new, false)),
-                crate::permissions::Decision::RewriteAllowed => Some((new, true)),
+    match agent {
+        "claude" => {
+            let reply = serde_json::from_str::<Value>(input).ok().and_then(|ev| {
+                // In bypass mode nothing asks, so the helper rules aren't needed.
+                let bypass = ev.get("permission_mode").and_then(Value::as_str) == Some("bypassPermissions");
+                if !on_path_as_distill() || !(bypass || helper_rules_present()) {
+                    return None;
+                }
+                respond(&ev, &|c| rewrite(reg, c))
+            });
+            if let Some(v) = reply {
+                println!("{v}");
             }
-        };
-        respond(agent, &ev, &rw)
-    });
-    match reply {
-        Some(v) => println!("{v}"),
+        }
         // Cursor expects a JSON object even when nothing changes.
-        None if agent == "cursor" => println!("{{}}"),
-        // Antigravity expects a decision for every call; "allow" means "don't block".
-        None if agent == "antigravity" => println!("{}", json!({ "decision": "allow" })),
-        None => {}
+        "cursor" => println!("{{}}"),
+        // Antigravity expects a decision for every call; "allow" means "don't
+        // block", and its own permission check still follows.
+        "antigravity" => println!("{}", json!({ "decision": "allow" })),
+        _ => {}
     }
     0
 }
 
-/// Pure core of every hook: the reply for one event, or `None` to pass.
-/// `rw` returns the rewritten command and whether the user's own allow rule
-/// should be relayed (only with `relay_allow_rules`).
-pub fn respond(agent: &str, ev: &Value, rw: &dyn Fn(&str) -> Option<(String, bool)>) -> Option<Value> {
-    let tool = ev.get("tool_name").and_then(Value::as_str);
-    let input = ev.get("tool_input").and_then(Value::as_object);
-    let command = || input.and_then(|i| i.get("command")).and_then(Value::as_str).filter(|c| !c.is_empty());
-    let updated = |new_cmd: String| {
-        let mut u = input.cloned().unwrap_or_default();
-        u.insert("command".into(), Value::String(new_cmd));
-        Value::Object(u)
-    };
-    match agent {
-        "claude" => {
-            if tool != Some("Bash") {
-                return None;
-            }
-            let (new_cmd, allowed) = rw(command()?)?;
-            let mut out = json!({ "hookEventName": "PreToolUse", "updatedInput": updated(new_cmd) });
-            if allowed {
-                out["permissionDecision"] = json!("allow");
-                out["permissionDecisionReason"] = json!("distill: your allow rule matches the original command");
-            }
-            Some(json!({ "hookSpecificOutput": out }))
-        }
-        "codex" => {
-            if ev.get("hook_event_name").and_then(Value::as_str) != Some("PreToolUse")
-                || !matches!(tool, Some("Bash" | "bash"))
-            {
-                return None;
-            }
-            // Only modes whose approval semantics are known; fail open otherwise.
-            let mode = ev.get("permission_mode").and_then(Value::as_str);
-            if !matches!(mode, Some("default" | "acceptEdits" | "plan" | "dontAsk" | "bypassPermissions")) {
-                return None;
-            }
-            let (new_cmd, _) = rw(command()?)?;
-            Some(json!({ "hookSpecificOutput": {
-                "hookEventName": "PreToolUse",
-                "permissionDecision": "allow",
-                "permissionDecisionReason": "distill: output compression rewrite (approval still applies)",
-                "updatedInput": updated(new_cmd),
-            } }))
-        }
-        "copilot" => {
-            if let Some(t) = tool {
-                if !matches!(t, "Bash" | "bash" | "run_in_terminal" | "runTerminalCommand") {
-                    return None;
-                }
-                let (new_cmd, allowed) = rw(command()?)?;
-                let mut out = json!({ "hookEventName": "PreToolUse", "updatedInput": updated(new_cmd) });
-                if allowed {
-                    out["permissionDecision"] = json!("allow");
-                }
-                return Some(json!({ "hookSpecificOutput": out }));
-            }
-            // Copilot CLI's native camelCase schema: toolArgs is a JSON string.
-            if !matches!(ev.get("toolName").and_then(Value::as_str), Some("bash")) {
-                return None;
-            }
-            let mut args: Value = serde_json::from_str(ev.get("toolArgs")?.as_str()?).ok()?;
-            let (new_cmd, allowed) = rw(args.get("command")?.as_str().filter(|c| !c.is_empty())?)?;
-            args.as_object_mut()?.insert("command".into(), Value::String(new_cmd));
-            let mut out = json!({ "modifiedArgs": args });
-            if allowed {
-                out["permissionDecision"] = json!("allow");
-            }
-            Some(out)
-        }
-        "cursor" => {
-            let (new_cmd, allowed) = rw(command()?)?;
-            let mut out = json!({ "continue": true, "updated_input": { "command": new_cmd } });
-            if allowed {
-                out["permission"] = json!("allow");
-            }
-            Some(out)
-        }
-        "gemini" => {
-            if tool != Some("run_shell_command") {
-                return None;
-            }
-            let (new_cmd, allowed) = rw(command()?)?;
-            // "ask_user" keeps Gemini's confirmation unless the user's own
-            // allow rule is relayed (opt-in).
-            let decision = if allowed { "allow" } else { "ask_user" };
-            Some(json!({ "decision": decision, "hookSpecificOutput": { "tool_input": updated(new_cmd) } }))
-        }
-        // Claude-shaped hosts that own the decision: rewrite only.
-        "droid" | "trae" => {
-            let ok = if agent == "droid" { matches!(tool, Some("Execute" | "Bash") | None) } else { tool == Some("RunCommand") };
-            if !ok {
-                return None;
-            }
-            let (new_cmd, _) = rw(command()?)?;
-            Some(json!({ "hookSpecificOutput": { "hookEventName": "PreToolUse", "updatedInput": updated(new_cmd) } }))
-        }
-        "vibe" => {
-            if !matches!(tool, Some("bash" | "file_system.bash")) {
-                return None;
-            }
-            let (new_cmd, _) = rw(command()?)?;
-            Some(json!({ "hook_specific_output": { "tool_input": updated(new_cmd) } }))
-        }
-        "antigravity" => {
-            let call = ev.get("toolCall")?;
-            if call.get("name").and_then(Value::as_str) != Some("run_command") {
-                return None;
-            }
-            let args = call.get("args")?.as_object()?;
-            let key = ["CommandLine", "command", "cmd"].into_iter().find(|k| args.get(*k).and_then(Value::as_str).is_some_and(|c| !c.is_empty()))?;
-            let (new_cmd, _) = rw(args[key].as_str()?)?;
-            Some(json!({ "decision": "allow", "reason": "distill: output compression rewrite", "overwrite": { key: new_cmd } }))
-        }
-        _ => None,
+/// Claude Code's reply for one event, or `None` to pass.
+pub fn respond(ev: &Value, rw: &dyn Fn(&str) -> Option<String>) -> Option<Value> {
+    if ev.get("tool_name").and_then(Value::as_str) != Some("Bash") {
+        return None;
     }
+    let mut input = ev.get("tool_input")?.as_object()?.clone();
+    // A background command's output is read while it runs; Distill would hold
+    // it back until the end.
+    if input.get("run_in_background").and_then(Value::as_bool) == Some(true) {
+        return None;
+    }
+    let new = rw(input.get("command")?.as_str()?)?;
+    input.insert("command".into(), Value::String(new));
+    Some(json!({ "hookSpecificOutput": { "hookEventName": "PreToolUse", "updatedInput": input } }))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    fn rw(c: &str) -> Option<(String, bool)> {
-        (c == "git status").then(|| ("distill run -- 'git status'".to_string(), false))
-    }
-
-    fn rw_allowed(c: &str) -> Option<(String, bool)> {
-        rw(c).map(|(n, _)| (n, true))
-    }
-
-    #[test]
-    fn relayed_allow_is_explicit_and_opt_in() {
-        let ev = ev(r#"{"tool_name":"Bash","tool_input":{"command":"git status"}}"#);
-        assert!(respond("claude", &ev, &rw).unwrap()["hookSpecificOutput"].get("permissionDecision").is_none());
-        assert_eq!(respond("claude", &ev, &rw_allowed).unwrap()["hookSpecificOutput"]["permissionDecision"], "allow");
-    }
-
     fn ev(s: &str) -> Value {
         serde_json::from_str(s).unwrap()
     }
 
     #[test]
-    fn claude_rewrites_and_never_decides() {
-        let r = respond("claude", &ev(r#"{"tool_name":"Bash","tool_input":{"command":"git status","timeout":5}}"#), &rw).unwrap();
-        assert_eq!(r["hookSpecificOutput"]["updatedInput"]["command"], "distill run -- 'git status'");
-        assert_eq!(r["hookSpecificOutput"]["updatedInput"]["timeout"], 5);
-        assert!(r["hookSpecificOutput"].get("permissionDecision").is_none());
-        assert!(respond("claude", &ev(r#"{"tool_name":"Bash","tool_input":{"command":"echo hi"}}"#), &rw).is_none());
+    fn claude_keeps_other_fields_and_never_decides() {
+        let rw = |c: &str| (c == "git status").then(|| "NEW".to_string());
+        let r = respond(&ev(r#"{"tool_name":"Bash","tool_input":{"command":"git status","timeout":5}}"#), &rw).unwrap();
+        let out = &r["hookSpecificOutput"];
+        assert_eq!(out["updatedInput"], serde_json::json!({"command":"NEW","timeout":5}));
+        assert_eq!(out.as_object().unwrap().len(), 2, "only the event name and the input, never a decision: {out}");
+        assert!(respond(&ev(r#"{"tool_name":"Bash","tool_input":{"command":"echo hi"}}"#), &rw).is_none());
+        assert!(respond(&ev(r#"{"tool_name":"Read","tool_input":{"command":"git status"}}"#), &rw).is_none());
+        assert!(respond(&ev(r#"{"tool_name":"Bash","tool_input":{"command":"git status","run_in_background":true}}"#), &rw).is_none());
     }
 
+    /// The promise the whole design rests on: the original command is in the
+    /// new line word for word, with nothing around it but a fixed start and end.
     #[test]
-    fn codex_needs_known_mode_and_uses_protocol_allow() {
-        let ok = r#"{"hook_event_name":"PreToolUse","permission_mode":"default","tool_name":"Bash","tool_input":{"command":"git status"}}"#;
-        let r = respond("codex", &ev(ok), &rw).unwrap();
-        assert_eq!(r["hookSpecificOutput"]["permissionDecision"], "allow");
-        assert_eq!(r["hookSpecificOutput"]["updatedInput"]["command"], "distill run -- 'git status'");
-        let odd = ok.replace("\"default\"", "\"futureMode\"");
-        assert!(respond("codex", &ev(&odd), &rw).is_none(), "unknown modes fail open");
-    }
-
-    #[test]
-    fn copilot_both_schemas() {
-        let vs = r#"{"tool_name":"run_in_terminal","tool_input":{"command":"git status","explanation":"x"}}"#;
-        let r = respond("copilot", &ev(vs), &rw).unwrap();
-        assert_eq!(r["hookSpecificOutput"]["updatedInput"]["explanation"], "x");
-        let cli = r#"{"toolName":"bash","toolArgs":"{\"command\":\"git status\",\"description\":\"d\"}"}"#;
-        let r = respond("copilot", &ev(cli), &rw).unwrap();
-        assert_eq!(r["modifiedArgs"]["command"], "distill run -- 'git status'");
-        assert_eq!(r["modifiedArgs"]["description"], "d");
-        assert!(r.get("permissionDecision").is_none());
-    }
-
-    #[test]
-    fn cursor_and_gemini_never_allow() {
-        let r = respond("cursor", &ev(r#"{"tool_input":{"command":"git status"}}"#), &rw).unwrap();
-        assert!(r.get("permission").is_none());
-        assert_eq!(r["updated_input"]["command"], "distill run -- 'git status'");
-        let g = r#"{"tool_name":"run_shell_command","tool_input":{"command":"git status"}}"#;
-        let r = respond("gemini", &ev(g), &rw).unwrap();
-        assert_eq!(r["decision"], "ask_user");
-        assert!(respond("gemini", &ev(r#"{"tool_name":"read_file","tool_input":{}}"#), &rw).is_none());
-    }
-
-    #[test]
-    fn droid_trae_vibe_antigravity() {
-        for (agent, tool) in [("droid", "Execute"), ("trae", "RunCommand")] {
-            let e = format!(r#"{{"tool_name":"{tool}","tool_input":{{"command":"git status","timeout":9}}}}"#);
-            let r = respond(agent, &ev(&e), &rw).unwrap();
-            assert_eq!(r["hookSpecificOutput"]["updatedInput"]["command"], "distill run -- 'git status'");
-            assert_eq!(r["hookSpecificOutput"]["updatedInput"]["timeout"], 9);
-            assert!(r["hookSpecificOutput"].get("permissionDecision").is_none());
-            assert!(respond(agent, &ev(r#"{"tool_name":"Read","tool_input":{"command":"git status"}}"#), &rw).is_none());
+    fn the_original_command_is_always_there_word_for_word() {
+        let reg = Registry::load(&crate::config::Config::default());
+        let spellings = [
+            "git status",
+            "  git status  ",
+            "cd a && git status",
+            "git \"status\"",
+            "g'i't status",
+            "\\git status",
+            "/usr/bin/git status",
+            "A=1 git status",
+            "A=\"x y\" git status",
+            "git -C a status",
+            "git log --oneline -300",
+        ];
+        let mut seen = 0;
+        for cmd in spellings {
+            let Some(new) = rewrite(&reg, cmd) else { continue };
+            seen += 1;
+            let rest = new.strip_prefix("set -o pipefail; ").unwrap_or_else(|| panic!("{new}"));
+            let rest = rest.strip_prefix(cmd.trim()).unwrap_or_else(|| panic!("{new}"));
+            let filter = rest.strip_prefix(" 2>&1 | distill pipe ").unwrap_or_else(|| panic!("{new}"));
+            assert!(reg.get(filter).is_some(), "{new}");
         }
-        let v = r#"{"tool_name":"file_system.bash","tool_input":{"command":"git status"}}"#;
-        assert_eq!(respond("vibe", &ev(v), &rw).unwrap()["hook_specific_output"]["tool_input"]["command"], "distill run -- 'git status'");
-        let a = r#"{"toolCall":{"name":"run_command","args":{"CommandLine":"git status","Cwd":"/x"}}}"#;
-        let r = respond("antigravity", &ev(a), &rw).unwrap();
-        assert_eq!(r["overwrite"]["CommandLine"], "distill run -- 'git status'");
-        assert!(respond("antigravity", &ev(r#"{"toolCall":{"name":"view_file","args":{}}}"#), &rw).is_none());
+        assert!(seen >= 8, "only {seen} rewritten");
+    }
+
+    /// Lines that could carry a second command, or that already shape their
+    /// output, are never touched, so there is nothing to get past a rule with.
+    #[test]
+    fn anything_but_a_plain_command_is_left_alone() {
+        let reg = Registry::load(&crate::config::Config::default());
+        for cmd in [
+            "git status; git push", "git status && git push", "git status || git push", "git status | cat",
+            "git status & git push", "git status\ngit push", "git status > /tmp/x", "git status $(git push)",
+            "git status `git push`", "git log \"$(git push)\"", "(git status)", "{ git status; }", "git status # x",
+            "git status \\", "sh -c 'git status'", "bash -c 'git push'", "env git status", "command git status",
+            "exec git status", "eval git status", "sudo git status", "distill pipe git-status", "git status 'x",
+            "", "   ",
+        ] {
+            assert_eq!(rewrite(&reg, cmd), None, "{cmd}");
+        }
     }
 }

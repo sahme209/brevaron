@@ -35,57 +35,108 @@ fn path_with_distill() -> std::ffi::OsString {
     std::env::join_paths(std::iter::once(bin).chain(std::env::split_paths(&rest))).unwrap()
 }
 
+/// The hook as Claude Code runs it, with these user settings.
+fn hook(name: &str, settings: &str, ev: &str) -> Output {
+    let h = home(name);
+    std::fs::write(h.join("settings.json"), settings).unwrap();
+    let mut child = Command::new(env!("CARGO_BIN_EXE_distill"))
+        .args(["hook", "claude"])
+        .env("DISTILL_HOME", &h)
+        .env("CLAUDE_CONFIG_DIR", &h)
+        .env("PATH", path_with_distill())
+        .env_remove("DISTILL_DISABLE")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    child.stdin.take().unwrap().write_all(ev.as_bytes()).unwrap();
+    child.wait_with_output().unwrap()
+}
+
+const RULES: &str = r#"{"permissions":{"allow":["Bash(set -o pipefail)","Bash(distill pipe:*)"]}}"#;
+
 fn text(o: &Output) -> String {
     String::from_utf8_lossy(&o.stdout).into_owned()
 }
 
 #[test]
-fn hook_rewrites_known_commands_and_keeps_other_fields() {
-    let h = home("hook");
+fn hook_keeps_the_command_as_written_and_never_decides() {
     let ev = r#"{"tool_name":"Bash","tool_input":{"command":"git status","description":"Show status","timeout":5000}}"#;
-    let o = distill(&h, &["hook", "claude"], Some(ev));
+    let o = hook("hook", RULES, ev);
     assert!(o.status.success());
     let v: serde_json::Value = serde_json::from_slice(&o.stdout).expect("hook prints JSON");
     let input = &v["hookSpecificOutput"]["updatedInput"];
-    assert!(input["command"].as_str().unwrap().ends_with("run -- 'git status'"), "{input}");
+    assert_eq!(input["command"], "set -o pipefail; git status 2>&1 | distill pipe git-status");
     assert_eq!(input["description"], "Show status");
     assert_eq!(input["timeout"], 5000);
-    assert!(v["hookSpecificOutput"].get("permissionDecision").is_none(), "hook must never approve commands");
+    assert!(!text(&o).contains("ermissionDecision"), "hook must never approve commands");
 }
 
 #[test]
 fn hook_is_silent_for_everything_else() {
-    let h = home("hook-silent");
     for ev in [
         r#"{"tool_name":"Bash","tool_input":{"command":"git status | head -5"}}"#,
+        r#"{"tool_name":"Bash","tool_input":{"command":"git status && git push"}}"#,
         r#"{"tool_name":"Bash","tool_input":{"command":"echo hi"}}"#,
         r#"{"tool_name":"Bash","tool_input":{"command":"git status --porcelain"}}"#,
+        r#"{"tool_name":"Bash","tool_input":{"command":"git status","run_in_background":true}}"#,
         r#"{"tool_name":"Read","tool_input":{"file_path":"/etc/hosts"}}"#,
         r#"not json"#,
     ] {
-        let o = distill(&h, &["hook", "claude"], Some(ev));
+        let o = hook("hook-silent", RULES, ev);
         assert!(o.status.success());
         assert!(o.stdout.is_empty(), "expected no rewrite for {ev}: {}", text(&o));
     }
 }
 
+/// Without its two allow rules a rewrite would add a question the person
+/// didn't have before, so the command is left alone.
 #[test]
-fn run_preserves_exit_code_and_recall_is_lossless() {
-    let h = home("run");
-    // 300 noisy lines with one error in the middle; command fails with 3.
-    let script = "i=0; while [ $i -lt 300 ]; do i=$((i+1)); if [ $i = 150 ]; then echo 'error: disk full on /dev/sda1' >&2; else echo \"processing item $i of the batch\"; fi; done; exit 3";
-    let o = distill(&h, &["run", "--filter", "generic", "--", script], None);
-    assert_eq!(o.status.code(), Some(3), "exit code must pass through");
+fn hook_waits_for_its_two_rules() {
+    let ev = |mode: &str| format!(r#"{{"permission_mode":"{mode}","tool_name":"Bash","tool_input":{{"command":"git status"}}}}"#);
+    for s in ["{}", "not json", r#"{"permissions":{"allow":["Bash(distill pipe:*)"]}}"#] {
+        assert!(hook("hook-rules", s, &ev("default")).stdout.is_empty(), "{s}");
+    }
+    assert!(!hook("hook-rules", "{}", &ev("bypassPermissions")).stdout.is_empty());
+}
+
+/// There is no way left to hand Distill a command.
+#[test]
+fn distill_runs_no_commands() {
+    let h = home("no-run");
+    let marker = h.join("ran");
+    let touch = format!("touch {}", marker.display());
+    for args in [
+        vec!["run", "--", &touch],
+        vec!["pipe", &touch],
+        vec!["pipe", "generic", &touch],
+        vec!["pipe", "generic", "--", &touch],
+        vec!["rewrite", &touch],
+    ] {
+        let _ = distill(&h, &args, Some(""));
+        assert!(!marker.exists(), "{args:?} ran a command");
+    }
+    assert!(!distill(&h, &["run", "--", "true"], None).status.success(), "`run` is gone");
+}
+
+/// Run a rewritten line in a real shell, as the agent would.
+fn shell(sh: &str, home: &PathBuf, line: &str) -> Output {
+    Command::new(sh).args(["-c", line]).env("DISTILL_HOME", home).env("PATH", path_with_distill()).output().unwrap()
+}
+
+#[test]
+fn pipe_keeps_the_exit_code_and_recall_is_lossless() {
+    let h = home("pipe");
+    // 300 noisy lines with one error in the middle; the command fails with 3.
+    let script = h.join("noisy.sh");
+    std::fs::write(&script, "i=0; while [ $i -lt 300 ]; do i=$((i+1)); if [ $i = 150 ]; then echo 'error: disk full on /dev/sda1' >&2; else echo \"processing item $i of the batch\"; fi; done; exit 3\n").unwrap();
+    let line = format!("set -o pipefail; sh {} 2>&1 | distill pipe generic", script.display());
+    let o = shell("bash", &h, &line);
+    assert_eq!(o.status.code(), Some(3), "the command's own exit code comes through");
     let out = text(&o);
     assert!(out.contains("error: disk full on /dev/sda1"), "error line kept (stderr merged): {out}");
     assert!(out.lines().count() < 150, "output was distilled");
-    let id = out
-        .rsplit("distill show ")
-        .next()
-        .and_then(|s| s.split(']').next())
-        .expect("footer has an id")
-        .trim()
-        .to_string();
+    let id = out.rsplit("distill show ").next().and_then(|s| s.split(']').next()).expect("footer has an id").trim().to_string();
 
     let full = distill(&h, &["show", &id], None);
     assert_eq!(text(&full).lines().count(), 300, "show returns every line");
@@ -97,14 +148,30 @@ fn run_preserves_exit_code_and_recall_is_lossless() {
 
     let gain = distill(&h, &["gain"], None);
     assert!(text(&gain).contains("tokens saved"), "{}", text(&gain));
+
+    // `cd` still moves the agent's own shell, as without Distill.
+    let o = shell("bash", &h, "set -o pipefail; cd / && true 2>&1 | distill pipe generic; pwd");
+    assert_eq!(text(&o), "/\n");
 }
 
 #[test]
-fn small_output_passes_through_untouched() {
+fn small_or_odd_output_passes_through_untouched() {
     let h = home("small");
-    let o = distill(&h, &["run", "--", "printf 'a\\nb\\n'"], None);
-    assert_eq!(text(&o), "a\nb\n");
-    assert!(o.status.success());
+    assert_eq!(text(&distill(&h, &["pipe", "generic"], Some("a\nb\n"))), "a\nb\n");
+    assert_eq!(text(&distill(&h, &["pipe", "no-such-filter"], Some("a\nb\n"))), "a\nb\n");
+    let o = shell("bash", &h, r"set -o pipefail; printf 'a\377b' 2>&1 | distill pipe generic");
+    assert_eq!(o.stdout, b"a\xffb", "bytes that aren't text survive");
+}
+
+/// Distill can't see the exit code. A short "all good" summary may only
+/// replace output without a single error line.
+#[test]
+fn a_success_line_never_hides_an_error() {
+    let h = home("mixed");
+    let mut s: String = (0..200).map(|i| format!("test mod{i}::works ... ok\n")).collect();
+    s += "error[E0425]: cannot find value `x`\ntest result: ok. 200 passed; 0 failed\n";
+    let out = text(&distill(&h, &["pipe", "cargo-test"], Some(&s)));
+    assert!(out.contains("error[E0425]"), "{out}");
 }
 
 #[test]
@@ -144,20 +211,40 @@ fn init_patches_and_unpatches_settings() {
     let v: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&settings).unwrap()).unwrap();
     assert_eq!(v["theme"], "dark");
     assert_eq!(v["hooks"]["PreToolUse"][0]["hooks"][0]["command"], "distill hook claude");
+    assert_eq!(v["permissions"], serde_json::json!({"allow": ["Bash(set -o pipefail)", "Bash(distill pipe:*)"]}));
 
     assert!(run(&["init", "claude", "--uninstall"]).status.success());
     let v: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&settings).unwrap()).unwrap();
     assert_eq!(v, serde_json::json!({"theme": "dark"}));
+
+    // Someone who had the hook from an older version only gets the rules, and
+    // nobody's own rules are touched on the way in or out.
+    let own = r#"{"permissions":{"deny":["Bash(git push:*)"],"allow":["Read"]},"hooks":{"PreToolUse":[{"matcher":"Bash","hooks":[{"type":"command","command":"distill hook claude"}]}]}}"#;
+    std::fs::write(&settings, own).unwrap();
+    let o = run(&["init", "claude"]);
+    assert!(text(&o).contains("Bash(distill pipe:*)"), "init names the rules it adds: {}", text(&o));
+    let v: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&settings).unwrap()).unwrap();
+    assert_eq!(v["hooks"]["PreToolUse"].as_array().unwrap().len(), 1);
+    assert_eq!(v["permissions"], serde_json::json!({"deny": ["Bash(git push:*)"], "allow": ["Read", "Bash(set -o pipefail)", "Bash(distill pipe:*)"]}));
+    let before = std::fs::read_to_string(&settings).unwrap();
+    assert!(run(&["init", "claude"]).status.success());
+    assert_eq!(std::fs::read_to_string(&settings).unwrap(), before, "a second install changes nothing");
+    assert!(run(&["init", "claude", "--uninstall"]).status.success());
+    let v: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&settings).unwrap()).unwrap();
+    assert_eq!(v, serde_json::json!({"permissions": {"deny": ["Bash(git push:*)"], "allow": ["Read"]}}));
+
+    // The plugin brings its own hook and only needs the rules.
+    std::fs::write(&settings, "{}").unwrap();
+    assert!(run(&["init", "claude", "--rules-only"]).status.success());
+    let v: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&settings).unwrap()).unwrap();
+    assert!(v.get("hooks").is_none() && v["permissions"]["allow"].as_array().unwrap().len() == 2, "{v}");
 }
 
 #[test]
 fn stored_data_is_private_and_logs_no_arguments() {
     let h = home("privacy");
-    // A search whose argument could be sensitive (e.g. a member's name).
-    let script = "grep -rn 'Jane Q Member' /dev/null";
-    let _ = distill(&h, &["run", "--", script], None);
-    let noisy = "i=0; while [ $i -lt 300 ]; do i=$((i+1)); echo \"row $i for Jane Q Member\"; done";
-    let _ = distill(&h, &["run", "--filter", "generic", "--", noisy], None);
+    let rows: String = (0..300).map(|i| format!("row {i} for Jane Q Member\n")).collect();
+    let _ = distill(&h, &["pipe", "grep"], Some(&rows));
 
     let stats = std::fs::read_to_string(h.join("data/stats.jsonl")).unwrap();
     assert!(!stats.contains("Jane"), "stats must not contain command arguments: {stats}");
@@ -175,17 +262,13 @@ fn stored_data_is_private_and_logs_no_arguments() {
     }
 }
 
+const OTHERS: [&str; 8] = ["codex", "gemini", "cursor", "copilot", "droid", "trae", "vibe", "antigravity"];
+
 #[test]
-fn init_installs_and_removes_for_every_agent() {
+fn other_agents_are_switched_off_but_can_still_be_cleaned_up() {
     let h = home("agents");
     let fake_home = h.join("home");
     let repo = h.join("repo");
-    std::fs::create_dir_all(&fake_home).unwrap();
-    std::fs::create_dir_all(&repo).unwrap();
-    // Existing user content in Gemini's settings must survive both ways.
-    std::fs::create_dir_all(fake_home.join(".gemini")).unwrap();
-    std::fs::write(fake_home.join(".gemini/settings.json"), r#"{"theme":"Dracula"}"#).unwrap();
-
     let run = |args: &[&str]| {
         Command::new(env!("CARGO_BIN_EXE_distill"))
             .args(args)
@@ -193,79 +276,76 @@ fn init_installs_and_removes_for_every_agent() {
             .env("HOME", &fake_home)
             .env("DISTILL_HOME", &h)
             .env("PATH", path_with_distill())
-            .env("CLAUDE_CONFIG_DIR", fake_home.join(".claude"))
             .env("CODEX_HOME", fake_home.join(".codex"))
+            .env_remove("VIBE_HOME")
+            .env_remove("FACTORY_HOME_OVERRIDE")
             .output()
             .unwrap()
     };
-    let read = |p: PathBuf| -> serde_json::Value { serde_json::from_str(&std::fs::read_to_string(p).unwrap()).unwrap() };
+    // What version 0.2.1 wrote, next to things the user had themselves.
+    let nested = |event: &str, matcher: &str, agent: &str| {
+        serde_json::json!({ event: [{"matcher": matcher, "hooks": [{"type": "command", "command": format!("distill hook {agent}")}]}] })
+    };
+    let files: Vec<(PathBuf, String, Option<serde_json::Value>)> = vec![
+        (fake_home.join(".codex/hooks.json"), serde_json::json!({"hooks": nested("PreToolUse", "Bash", "codex")}).to_string(), Some(serde_json::json!({}))),
+        (fake_home.join(".gemini/settings.json"), serde_json::json!({"theme": "Dracula", "hooks": nested("BeforeTool", "run_shell_command", "gemini")}).to_string(), Some(serde_json::json!({"theme": "Dracula"}))),
+        (fake_home.join(".cursor/hooks.json"), r#"{"version":1,"hooks":{"preToolUse":[{"matcher":"Shell","command":"distill hook cursor"}]}}"#.into(), Some(serde_json::json!({"version": 1}))),
+        (repo.join(".github/hooks/distill.json"), r#"{"version":1,"hooks":{"PreToolUse":[{"type":"command","cwd":".","timeout":5,"command":"distill hook copilot"}]}}"#.into(), None),
+        (fake_home.join(".factory/hooks.json"), nested("PreToolUse", "Execute", "droid").to_string(), Some(serde_json::json!({}))),
+        (fake_home.join(".trae/hooks.json"), serde_json::json!({"version": 1, "hooks": nested("PreToolUse", "RunCommand", "trae")}).to_string(), Some(serde_json::json!({"version": 1}))),
+        (fake_home.join(".gemini/config/plugins/distill/plugin.json"), "{\n  \"name\": \"distill\"\n}\n".into(), None),
+        (fake_home.join(".gemini/config/plugins/distill/hooks.json"), "{}".into(), None),
+    ];
+    let mine = "[[hooks]]\nname = \"mine\"\ntype = \"pre_tool\"\nmatch = \"*\"\ncommand = \"true\"\n";
+    let vibe = fake_home.join(".vibe/hooks.toml");
+    let put = |p: &PathBuf, t: &str| {
+        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+        std::fs::write(p, t).unwrap();
+    };
+    for (p, t, _) in &files {
+        put(p, t);
+    }
+    put(&vibe, &format!("{mine}\n[[hooks]]\nname = \"distill-rewrite\"\ntype = \"pre_tool\"\nmatch = \"bash\"\ncommand = \"distill hook vibe\"\n"));
 
-    // Existing Vibe hooks and Droid settings hooks must survive too.
-    std::fs::create_dir_all(fake_home.join(".vibe")).unwrap();
-    std::fs::write(fake_home.join(".vibe/hooks.toml"), "[[hooks]]\nname = \"mine\"\ntype = \"pre_tool\"\nmatch = \"*\"\ncommand = \"true\"\n").unwrap();
-    let all = ["claude", "codex", "gemini", "cursor", "copilot", "droid", "trae", "vibe", "antigravity"];
-    for agent in all {
-        let o = run(&["init", agent]);
+    for agent in OTHERS {
+        for args in [vec!["init", agent], vec!["init", agent, "--force"], vec!["init", agent, "--print"]] {
+            let o = run(&args);
+            assert!(!o.status.success(), "{args:?}");
+            assert!(String::from_utf8_lossy(&o.stderr).contains("only works with Claude Code"), "{args:?}");
+        }
+    }
+    for (p, t, _) in &files {
+        assert_eq!(&std::fs::read_to_string(p).unwrap(), t, "a refused install changes nothing");
+    }
+    for agent in OTHERS {
+        let o = run(&["init", agent, "--uninstall"]);
         assert!(o.status.success(), "{agent}: {}", String::from_utf8_lossy(&o.stderr));
     }
-    assert_eq!(read(fake_home.join(".codex/hooks.json"))["hooks"]["PreToolUse"][0]["hooks"][0]["command"], "distill hook codex");
-    let g = read(fake_home.join(".gemini/settings.json"));
-    assert_eq!(g["theme"], "Dracula");
-    assert_eq!(g["hooks"]["BeforeTool"][0]["matcher"], "run_shell_command");
-    let c = read(fake_home.join(".cursor/hooks.json"));
-    assert_eq!(c["version"], 1);
-    assert_eq!(c["hooks"]["preToolUse"][0]["command"], "distill hook cursor");
-    assert_eq!(read(repo.join(".github/hooks/distill.json"))["hooks"]["PreToolUse"][0]["command"], "distill hook copilot");
-    let d = read(fake_home.join(".factory/hooks.json"));
-    assert_eq!(d["PreToolUse"][0]["matcher"], "Execute");
-    assert_eq!(d["PreToolUse"][0]["hooks"][0]["command"], "distill hook droid");
-    let t = read(fake_home.join(".trae/hooks.json"));
-    assert_eq!((t["version"].clone(), t["hooks"]["PreToolUse"][0]["matcher"].clone()), (1.into(), "RunCommand".into()));
-    let v: toml::Value = toml::from_str(&std::fs::read_to_string(fake_home.join(".vibe/hooks.toml")).unwrap()).unwrap();
-    assert_eq!(v["hooks"].as_array().unwrap().len(), 2);
-    assert_eq!(v["hooks"][1]["command"].as_str(), Some("distill hook vibe"));
-    let a = read(fake_home.join(".gemini/config/plugins/distill/hooks.json"));
-    assert_eq!(a["distill-rewrite"]["PreToolUse"][0]["matcher"], "run_command");
-
-    // Second install is a no-op, not a duplicate.
-    assert!(run(&["init", "codex"]).status.success());
-    assert_eq!(read(fake_home.join(".codex/hooks.json"))["hooks"]["PreToolUse"].as_array().unwrap().len(), 1);
-
-    for agent in all {
-        assert!(run(&["init", agent, "--uninstall"]).status.success(), "{agent}");
+    for (p, _, after) in &files {
+        match after {
+            Some(v) => assert_eq!(&serde_json::from_str::<serde_json::Value>(&std::fs::read_to_string(p).unwrap()).unwrap(), v, "{}", p.display()),
+            None => assert!(!p.exists(), "{} is removed", p.display()),
+        }
     }
-    let v: toml::Value = toml::from_str(&std::fs::read_to_string(fake_home.join(".vibe/hooks.toml")).unwrap()).unwrap();
+    let v: toml::Value = toml::from_str(&std::fs::read_to_string(&vibe).unwrap()).unwrap();
     assert_eq!(v["hooks"].as_array().unwrap().len(), 1, "the user's own Vibe hook stays");
-    assert!(!fake_home.join(".gemini/config/plugins/distill").exists());
-    assert_eq!(read(fake_home.join(".factory/hooks.json")), serde_json::json!({}));
-    assert_eq!(read(fake_home.join(".gemini/settings.json")), serde_json::json!({"theme": "Dracula"}));
-    assert_eq!(read(fake_home.join(".codex/hooks.json")), serde_json::json!({}));
-    assert!(!repo.join(".github/hooks/distill.json").exists(), "copilot file Distill created is removed");
 }
 
+/// A hook left over from an older version must do nothing.
 #[test]
-fn every_agent_hook_answers_its_own_protocol() {
-    let h = home("protocols");
-    let cases = [
-        ("codex", r#"{"hook_event_name":"PreToolUse","permission_mode":"default","tool_name":"Bash","tool_input":{"command":"git status"}}"#, "/hookSpecificOutput/updatedInput/command"),
-        ("copilot", r#"{"tool_name":"bash","tool_input":{"command":"git status"}}"#, "/hookSpecificOutput/updatedInput/command"),
-        ("cursor", r#"{"tool_input":{"command":"git status"}}"#, "/updated_input/command"),
-        ("gemini", r#"{"tool_name":"run_shell_command","tool_input":{"command":"git status"}}"#, "/hookSpecificOutput/tool_input/command"),
-        ("droid", r#"{"tool_name":"Execute","tool_input":{"command":"git status"}}"#, "/hookSpecificOutput/updatedInput/command"),
-        ("trae", r#"{"tool_name":"RunCommand","tool_input":{"command":"git status"}}"#, "/hookSpecificOutput/updatedInput/command"),
-        ("vibe", r#"{"tool_name":"bash","tool_input":{"command":"git status"}}"#, "/hook_specific_output/tool_input/command"),
-        ("antigravity", r#"{"toolCall":{"name":"run_command","args":{"CommandLine":"git status"}}}"#, "/overwrite/CommandLine"),
-    ];
-    for (agent, ev, ptr) in cases {
+fn leftover_hooks_of_other_agents_change_nothing() {
+    let h = home("leftover");
+    for agent in OTHERS {
+        let ev = r#"{"tool_name":"Bash","permission_mode":"bypassPermissions","tool_input":{"command":"git status"},"toolCall":{"name":"run_command","args":{"CommandLine":"git status"}}}"#;
         let o = distill(&h, &["hook", agent], Some(ev));
-        let v: serde_json::Value = serde_json::from_slice(&o.stdout).unwrap_or_else(|_| panic!("{agent}: {}", text(&o)));
-        let cmd = v.pointer(ptr).and_then(|c| c.as_str()).unwrap_or_else(|| panic!("{agent}: {v}"));
-        assert!(cmd.ends_with("run -- 'git status'"), "{agent}: {cmd}");
+        assert!(o.status.success());
+        let want = match agent {
+            "cursor" => "{}",
+            "antigravity" => r#"{"decision":"allow"}"#,
+            _ => "",
+        };
+        assert_eq!(text(&o).trim(), want, "{agent}");
     }
-    // Cursor always gets a JSON object back, even when nothing changes.
-    assert_eq!(text(&distill(&h, &["hook", "cursor"], Some(r#"{"tool_input":{"command":"echo hi"}}"#))).trim(), "{}");
-    let pass = text(&distill(&h, &["hook", "antigravity"], Some(r#"{"toolCall":{"name":"run_command","args":{"CommandLine":"echo hi"}}}"#)));
-    assert_eq!(pass.trim(), r#"{"decision":"allow"}"#);
 }
 
 #[test]

@@ -193,11 +193,6 @@ fn env_assignment(word: &str) -> Option<(String, String)> {
     Some((k.to_string(), v.to_string()))
 }
 
-/// Quote a string for POSIX `sh` using single quotes.
-pub fn quote(s: &str) -> String {
-    format!("'{}'", s.replace('\'', r"'\''"))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -243,11 +238,5 @@ mod tests {
         ] {
             assert!(analyze(c).is_none(), "should reject: {c:?}");
         }
-    }
-
-    #[test]
-    fn quoting_round_trip() {
-        assert_eq!(quote("it's"), r"'it'\''s'");
-        assert_eq!(quote("plain"), "'plain'");
     }
 }

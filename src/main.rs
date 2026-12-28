@@ -7,7 +7,7 @@ mod gain;
 mod hook;
 mod init;
 mod permissions;
-mod run;
+mod pipe;
 mod shell;
 mod store;
 mod tokens;
@@ -27,14 +27,10 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Cmd {
-    /// Run a command and print its distilled output (used by the hook)
-    Run {
-        /// Force a specific filter instead of auto-detecting
-        #[arg(long)]
-        filter: Option<String>,
-        /// The command, as one string or as separate words
-        #[arg(required = true, trailing_var_arg = true, allow_hyphen_values = true)]
-        command: Vec<String>,
+    /// Shorten a command's output: `some-command 2>&1 | distill pipe <filter>`
+    Pipe {
+        /// Filter name (see `distill filters`); unknown names use `generic`
+        filter: String,
     },
     /// Print a stored full output (the id is in every distilled footer)
     Show {
@@ -57,9 +53,6 @@ enum Cmd {
     },
     /// Show what the hook would turn a command into
     Rewrite {
-        /// Check this agent's permission rules (default: claude)
-        #[arg(long, default_value = "claude", value_parser = hook::AGENTS)]
-        agent: String,
         #[arg(required = true, trailing_var_arg = true, allow_hyphen_values = true)]
         command: Vec<String>,
     },
@@ -68,9 +61,9 @@ enum Cmd {
         /// File with the raw output
         #[arg(long, short)]
         input: PathBuf,
-        /// Exit code to simulate
-        #[arg(long, default_value_t = 0)]
-        exit: i32,
+        /// Exit code to simulate (left out: not known, as in the hook)
+        #[arg(long)]
+        exit: Option<i32>,
         #[arg(long)]
         filter: Option<String>,
         #[arg(required = true, trailing_var_arg = true, allow_hyphen_values = true)]
@@ -105,7 +98,7 @@ enum Cmd {
         #[arg(long)]
         check: Option<PathBuf>,
     },
-    /// Install the hook for an agent: claude, codex (stable); copilot, cursor, gemini, droid, trae, vibe, antigravity (experimental)
+    /// Install the hook for Claude Code. For other agents only --uninstall works in this version
     Init {
         #[arg(value_parser = hook::AGENTS)]
         agent: String,
@@ -115,6 +108,9 @@ enum Cmd {
         /// Install even if another command-rewriting hook is present
         #[arg(long)]
         force: bool,
+        /// Only add the two permission rules (the Claude Code plugin brings the hook)
+        #[arg(long, conflicts_with = "uninstall")]
+        rules_only: bool,
         /// Only print the settings snippet
         #[arg(long)]
         print: bool,
@@ -136,51 +132,35 @@ fn main() {
 fn dispatch(cmd: Cmd) -> Result<i32> {
     let cfg = Config::load();
     match cmd {
-        Cmd::Run { filter, command } => {
+        Cmd::Pipe { filter } => {
             let reg = Registry::load(&cfg);
-            Ok(run::run(&reg, &cfg, &command.join(" "), filter.as_deref()))
+            Ok(pipe::pipe(&reg, &cfg, &filter))
         }
         Cmd::Hook { agent } => {
             let reg = Registry::load(&cfg);
             Ok(hook::run(&agent, &reg))
         }
-        Cmd::Rewrite { agent, command } => {
+        Cmd::Rewrite { command } => {
             let reg = Registry::load(&cfg);
             let cmd = command.join(" ");
-            let filter = shell::analyze(&cmd).and_then(|a| reg.find(&a).map(|f| f.name.clone()));
-            match (hook::rewrite(&reg, &cmd), filter) {
-                (Some(new), Some(f)) => {
-                    let blocked: Vec<&str> = hook::AGENTS
-                        .iter()
-                        .copied()
-                        .filter(|a| !permissions::same_verdict(a, None, &cmd, &new))
-                        .collect();
-                    if let Err(permissions::Unreadable(path)) = permissions::check(&agent, None, &cmd, &new) {
-                        println!("{cmd}");
-                        eprintln!("(unchanged for {agent}: can't read {}; Distill doesn't rewrite until it can check your rules)", path.display());
-                        return Ok(1);
-                    }
-                    if blocked.contains(&agent.as_str()) {
-                        println!("{cmd}");
-                        eprintln!(
-                            "(unchanged for {agent}: one of its permission rules treats this command differently \
-                             from the rewritten one, so the agent decides on the original as usual)"
-                        );
-                        return Ok(1);
-                    }
-                    println!("{new}");
-                    eprintln!("(filter: {f})");
-                    if !blocked.is_empty() {
-                        eprintln!("(not rewritten in {} because of their permission rules)", blocked.join(", "));
-                    }
-                    Ok(0)
-                }
-                _ => {
-                    println!("{cmd}");
-                    eprintln!("(unchanged: no filter applies, or the command is piped/redirected/compound)");
-                    Ok(1)
-                }
+            let Some(new) = hook::rewrite(&reg, &cmd) else {
+                println!("{cmd}");
+                eprintln!("(unchanged: no filter applies, or the command is piped/redirected/compound)");
+                return Ok(1);
+            };
+            println!("{new}");
+            if !permissions::helper_rules_present() {
+                eprintln!(
+                    "(not active yet: Claude Code's settings miss the two rules Distill needs. Run: distill init claude, \
+                     or with the plugin: distill init claude --rules-only)"
+                );
+                return Ok(1);
             }
+            if !hook::on_path_as_distill() {
+                eprintln!("(not active: another `distill`, or none, comes first on your PATH)");
+                return Ok(1);
+            }
+            Ok(0)
         }
         Cmd::Show { id, lines, grep, head, tail } => show(&id, lines, grep, head, tail),
         Cmd::Try { input, exit, filter, command } => {
@@ -188,7 +168,7 @@ fn dispatch(cmd: Cmd) -> Result<i32> {
             let cmd = command.join(" ");
             let raw = std::fs::read(&input).with_context(|| format!("reading {}", input.display()))?;
             let spec = pick(&reg, &cmd, filter.as_deref())?;
-            let d = run::distill(&cfg, spec, &raw, exit, false)?;
+            let d = pipe::distill(&cfg, spec, &raw, exit, false)?;
             print!("{}", d.text);
             eprintln!(
                 "filter {} · ~{} → ~{} tokens · {} → {} lines",
@@ -218,12 +198,12 @@ fn dispatch(cmd: Cmd) -> Result<i32> {
             }
             Ok(if problems.is_empty() { 0 } else { 1 })
         }
-        Cmd::Init { agent, uninstall, force, print } => {
+        Cmd::Init { agent, uninstall, force, rules_only, print } => {
             if print {
                 println!("{}", init::snippet(&agent)?);
                 return Ok(0);
             }
-            init::install(&agent, uninstall, force).map(|_| 0)
+            init::install(&agent, uninstall, force, rules_only).map(|_| 0)
         }
     }
 }
@@ -306,19 +286,17 @@ fn bench(cfg: &Config, dir: &PathBuf, compare: Option<&std::path::Path>, label: 
         let text = std::fs::read_to_string(p)?;
         let mut body = text.as_str();
         let mut cmd = String::new();
-        let mut exit = 0;
         if let Some(rest) = body.strip_prefix("$ ") {
             let (c, r) = rest.split_once('\n').unwrap_or((rest, ""));
             cmd = c.trim().to_string();
             body = r;
         }
         if let Some(rest) = body.strip_prefix("# exit: ") {
-            let (c, r) = rest.split_once('\n').unwrap_or((rest, ""));
-            exit = c.trim().parse().unwrap_or(0);
-            body = r;
+            body = rest.split_once('\n').map_or("", |(_, r)| r);
         }
         let spec = pick(&reg, &cmd, None)?;
-        let d = run::distill(cfg, spec, body.as_bytes(), exit, false)?;
+        // The exit code isn't used: the hook can't know it either.
+        let d = pipe::distill(cfg, spec, body.as_bytes(), None, false)?;
         let compiled = engine::Compiled::new(spec)?;
         let protected = compiled.protected_lines(body);
         let kept = keeps(&d.text, &protected);

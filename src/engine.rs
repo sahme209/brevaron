@@ -119,11 +119,9 @@ impl<'a> Compiled<'a> {
             .collect()
     }
 
-    /// Run the full pipeline over raw command output.
-    pub fn apply(&self, cfg: &Config, raw: &str, exit_code: i32) -> Vec<Line> {
-        let failed = exit_code != 0;
-        let keep_all = failed && self.spec.on_failure.as_deref() == Some("keep_all");
-
+    /// Run the full pipeline over raw command output. `exit_code` is `None`
+    /// when Distill can't know it (it only sees the output in `distill pipe`).
+    pub fn apply(&self, cfg: &Config, raw: &str, exit_code: Option<i32>) -> Vec<Line> {
         let mut lines: Vec<Line> = normalize(raw)
             .into_iter()
             .enumerate()
@@ -132,6 +130,10 @@ impl<'a> Compiled<'a> {
                 Line::new(t, i + 1, p)
             })
             .collect();
+        // Unknown exit code: any error-looking line means "treat it as failed",
+        // so the short success summary is only used for clean output.
+        let failed = exit_code.map_or_else(|| lines.iter().any(|l| l.protected), |c| c != 0);
+        let keep_all = failed && self.spec.on_failure.as_deref() == Some("keep_all");
 
         match self.spec.processor.as_deref() {
             Some("grep_group") => lines = grep_group(lines, self.spec.group_limit.unwrap_or(8)),
@@ -896,7 +898,7 @@ mod tests {
     }
 
     fn run(s: &FilterSpec, raw: &str, code: i32) -> String {
-        render(&Compiled::new(s).unwrap().apply(&Config::default(), raw, code), Some("abc123"))
+        render(&Compiled::new(s).unwrap().apply(&Config::default(), raw, Some(code)), Some("abc123"))
     }
 
     #[test]

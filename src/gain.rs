@@ -239,7 +239,8 @@ pub fn report(days: u64, out: &str) -> Result<()> {
     for r in &s.top {
         top.push_str(&format!(
             "<tr><td><code>{}</code></td><td>{}</td><td>~{}</td><td>~{}</td><td>{}</td></tr>",
-            esc(&r.cmd), esc(&r.filter), num(r.raw_tokens), num(r.out_tokens), r.exit
+            esc(&r.cmd), esc(&r.filter), num(r.raw_tokens), num(r.out_tokens),
+            r.exit.map_or_else(|| "not known".into(), |e| e.to_string())
         ));
     }
     let html = format!(

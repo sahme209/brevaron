@@ -1,5 +1,12 @@
 //! `distill init <agent>`: register the hook in an agent's config file.
 //!
+//! Only Claude Code can be set up in this version: there Distill's rewrite is
+//! proven to leave the person's permission rules in charge. For every other
+//! agent `init` only removes what an older version of Distill put there.
+//!
+//! Claude Code gets two things: the hook, and the two allow rules in
+//! `permissions::HELPER_RULES`, which `init` names out loud.
+//!
 //! Every target is a JSON file with a list of hook entries under one event
 //! key. Entries are either nested (`{matcher, hooks: [{type, command}]}`, as
 //! in Claude Code, Codex and Gemini CLI) or flat (`{command, ...}`, as in
@@ -7,25 +14,19 @@
 //! entry, keeps a backup, and writes atomically.
 
 use crate::config::home_dir;
+use crate::permissions::{claude_settings, HELPER_RULES};
 use anyhow::{bail, Context, Result};
 use serde_json::{json, Map, Value};
 use std::path::PathBuf;
 
 struct Target {
-    agent: &'static str,
     path: PathBuf,
     /// Key under `hooks` holding the entry list.
     event: &'static str,
-    /// Tool matcher for nested entries; `None` for flat entries.
-    matcher: Option<&'static str>,
-    /// Flat entries: extra fields next to `command`.
-    flat_extra: Value,
     /// Top-level fields a new file starts with.
     root_defaults: Value,
     /// Droid's `hooks.json` keeps the event map at the root, not under `hooks`.
     events_at_root: bool,
-    /// Shown after installing.
-    note: &'static str,
 }
 
 fn env_dir(var: &str) -> Option<PathBuf> {
@@ -36,79 +37,51 @@ fn target(agent: &str) -> Result<Target> {
     let home = || home_dir().context("HOME is unset");
     Ok(match agent {
         "claude" => Target {
-            agent: "claude",
-            path: env_dir("CLAUDE_CONFIG_DIR").map_or_else(|| home().map(|h| h.join(".claude")), Ok)?.join("settings.json"),
+            path: claude_settings().context("HOME is unset")?,
             event: "PreToolUse",
-            matcher: Some("Bash"),
-            flat_extra: json!({}),
             root_defaults: json!({}),
             events_at_root: false,
-            note: "New Claude Code sessions will distill shell output.",
         },
         "codex" => Target {
-            agent: "codex",
             path: env_dir("CODEX_HOME").map_or_else(|| home().map(|h| h.join(".codex")), Ok)?.join("hooks.json"),
             event: "PreToolUse",
-            matcher: Some("Bash"),
-            flat_extra: json!({}),
             root_defaults: json!({}),
             events_at_root: false,
-            note: "New Codex sessions will distill shell output. Codex still asks for approval as usual.",
         },
         "gemini" => Target {
-            agent: "gemini",
             path: home()?.join(".gemini").join("settings.json"),
             event: "BeforeTool",
-            matcher: Some("run_shell_command"),
-            flat_extra: json!({}),
             root_defaults: json!({}),
             events_at_root: false,
-            note: "Experimental: Gemini CLI will ask you to confirm each rewritten command.",
         },
         "cursor" => Target {
-            agent: "cursor",
             path: home()?.join(".cursor").join("hooks.json"),
             event: "preToolUse",
-            matcher: None,
-            flat_extra: json!({ "matcher": "Shell" }),
             root_defaults: json!({ "version": 1 }),
             events_at_root: false,
-            note: "Experimental: Cursor reloads hooks.json automatically.",
         },
         "copilot" => Target {
-            agent: "copilot",
             // Copilot reads hooks per repository.
             path: std::env::current_dir()?.join(".github").join("hooks").join("distill.json"),
             event: "PreToolUse",
-            matcher: None,
-            flat_extra: json!({ "type": "command", "cwd": ".", "timeout": 5 }),
             root_defaults: json!({ "version": 1 }),
             events_at_root: false,
-            note: "Experimental: installed for this repository only (VS Code Copilot Chat and Copilot CLI).",
         },
         "droid" => {
             let dir = env_dir("FACTORY_HOME_OVERRIDE").map_or_else(home, Ok)?.join(".factory");
             let (path, events_at_root) = droid_hook_file(&dir);
             Target {
-                agent: "droid",
                 path,
                 event: "PreToolUse",
-                matcher: Some("Execute"),
-                flat_extra: json!({}),
                 root_defaults: json!({}),
                 events_at_root,
-                note: "Experimental: new Droid sessions will distill shell output.",
             }
         }
         "trae" => Target {
-            agent: "trae",
             path: home()?.join(".trae").join("hooks.json"),
             event: "PreToolUse",
-            matcher: Some("RunCommand"),
-            flat_extra: json!({}),
             root_defaults: json!({ "version": 1 }),
             events_at_root: false,
-            note: "Experimental: new Trae sessions will distill shell output.",
         },
         other => bail!("unknown agent {other:?}"),
     })
@@ -162,34 +135,19 @@ fn hook_commands(root: &Value, t: &Target) -> Vec<String> {
     out
 }
 
-fn entry(t: &Target) -> Value {
-    let cmd = hook_cmd(t.agent);
-    match t.matcher {
-        Some(m) => json!({ "matcher": m, "hooks": [ { "type": "command", "command": cmd } ] }),
-        None => {
-            let mut e = t.flat_extra.clone();
-            e.as_object_mut().unwrap().insert("command".into(), Value::String(cmd));
-            e
-        }
-    }
+fn claude_entry() -> Value {
+    json!({ "matcher": "Bash", "hooks": [ { "type": "command", "command": hook_cmd("claude") } ] })
 }
 
+const CLAUDE_ONLY: &str = "In this version Distill only works with Claude Code. It is switched off for every other agent until \
+    it is proven there that your own permission rules always decide. Nothing was changed.";
+
 pub fn snippet(agent: &str) -> Result<String> {
-    match agent {
-        "vibe" => return Ok(format!("# {}\n{}", vibe_path()?.display(), vibe_entry())),
-        "antigravity" => {
-            let d = antigravity_dir()?;
-            return Ok(format!("// {}\n{}\n// {}\n{}", d.join("plugin.json").display(), ANTIGRAVITY_PLUGIN, d.join("hooks.json").display(), antigravity_hooks()));
-        }
-        _ => {}
+    if agent != "claude" {
+        bail!("{CLAUDE_ONLY}");
     }
     let t = target(agent)?;
-    let mut root = t.root_defaults.clone();
-    if t.events_at_root {
-        root.as_object_mut().unwrap().insert(t.event.into(), json!([entry(&t)]));
-    } else {
-        root.as_object_mut().unwrap().insert("hooks".into(), json!({ t.event: [entry(&t)] }));
-    }
+    let root = json!({ "permissions": { "allow": HELPER_RULES }, "hooks": { t.event: [claude_entry()] } });
     Ok(format!("// {}\n{}", t.path.display(), serde_json::to_string_pretty(&root)?))
 }
 
@@ -198,15 +156,18 @@ fn on_path() -> bool {
     std::env::var_os("PATH").is_some_and(|p| std::env::split_paths(&p).any(|d| d.is_absolute() && d.join("distill").is_file()))
 }
 
-pub fn install(agent: &str, uninstall: bool, force: bool) -> Result<()> {
+pub fn install(agent: &str, uninstall: bool, force: bool, rules_only: bool) -> Result<()> {
+    if agent != "claude" && !uninstall {
+        bail!("{CLAUDE_ONLY}\nTo remove what an older version set up: distill init {agent} --uninstall");
+    }
     if !uninstall && !force && !on_path() {
         let exe = std::env::current_exe().ok();
         let dir = exe.as_deref().and_then(|p| p.parent()).map_or_else(|| "the folder distill is in".into(), |d| d.display().to_string());
         bail!("your terminal can't find `distill` by name yet, and the hook needs that. Nothing was changed.\nAdd {dir} to your PATH, open a new terminal, and run this again.");
     }
     match agent {
-        "vibe" => return install_vibe(uninstall, force),
-        "antigravity" => return install_antigravity(uninstall, force),
+        "vibe" => return uninstall_vibe(),
+        "antigravity" => return uninstall_antigravity(),
         _ => {}
     }
     let t = target(agent)?;
@@ -221,10 +182,15 @@ pub fn install(agent: &str, uninstall: bool, force: bool) -> Result<()> {
     }
 
     let existing = hook_commands(&root, &t);
-    let installed = existing.iter().any(|c| is_ours(c, agent));
+    let hooked = existing.iter().any(|c| is_ours(c, agent));
+    let rules = allow_rules(&root);
+    let has = |r: &str| rules.iter().any(|x| x == r);
+    let missing: Vec<&str> = if agent == "claude" { HELPER_RULES.into_iter().filter(|r| !has(r)).collect() } else { Vec::new() };
+    let installed = hooked || (agent == "claude" && missing.len() < HELPER_RULES.len());
+    let add_hook = !hooked && !rules_only;
     if !uninstall {
-        if installed {
-            println!("Distill hook is already installed in {}", path.display());
+        if !add_hook && missing.is_empty() {
+            println!("Distill is already set up in {}", path.display());
             return Ok(());
         }
         let rewriters: Vec<&String> = existing.iter().filter(|c| is_other_rewriter(c, agent)).collect();
@@ -250,31 +216,38 @@ pub fn install(agent: &str, uninstall: bool, force: bool) -> Result<()> {
     for (k, v) in t.root_defaults.as_object().unwrap() {
         obj.entry(k.clone()).or_insert(v.clone());
     }
-    let hooks = if t.events_at_root { &mut root } else { obj.entry("hooks").or_insert_with(|| json!({})) };
-    if !hooks.is_object() {
-        bail!("`hooks` in {} is not an object; not touching it", path.display());
-    }
-    let list = hooks.as_object_mut().unwrap().entry(t.event).or_insert_with(|| json!([]));
-    let Some(list) = list.as_array_mut() else {
-        bail!("`hooks.{}` in {} is not an array; not touching it", t.event, path.display());
-    };
+    if hooked || add_hook {
+        let hooks = if t.events_at_root { &mut root } else { obj.entry("hooks").or_insert_with(|| json!({})) };
+        if !hooks.is_object() {
+            bail!("`hooks` in {} is not an object; not touching it", path.display());
+        }
+        let list = hooks.as_object_mut().unwrap().entry(t.event).or_insert_with(|| json!([]));
+        let Some(list) = list.as_array_mut() else {
+            bail!("`hooks.{}` in {} is not an array; not touching it", t.event, path.display());
+        };
 
-    if uninstall {
-        list.retain(|e| !e.get("command").and_then(Value::as_str).is_some_and(|c| is_ours(c, agent)));
-        for e in list.iter_mut() {
-            if let Some(hs) = e.get_mut("hooks").and_then(Value::as_array_mut) {
-                hs.retain(|h| !h.get("command").and_then(Value::as_str).is_some_and(|c| is_ours(c, agent)));
+        if uninstall {
+            list.retain(|e| !e.get("command").and_then(Value::as_str).is_some_and(|c| is_ours(c, agent)));
+            for e in list.iter_mut() {
+                if let Some(hs) = e.get_mut("hooks").and_then(Value::as_array_mut) {
+                    hs.retain(|h| !h.get("command").and_then(Value::as_str).is_some_and(|c| is_ours(c, agent)));
+                }
             }
+            list.retain(|e| e.get("hooks").and_then(Value::as_array).is_none_or(|h| !h.is_empty()));
+            if list.is_empty() {
+                hooks.as_object_mut().unwrap().remove(t.event);
+            }
+            if !t.events_at_root && root.pointer("/hooks").and_then(Value::as_object).is_some_and(Map::is_empty) {
+                root.as_object_mut().unwrap().remove("hooks");
+            }
+        } else if add_hook {
+            list.push(claude_entry());
         }
-        list.retain(|e| e.get("hooks").and_then(Value::as_array).is_none_or(|h| !h.is_empty()));
-        if list.is_empty() {
-            hooks.as_object_mut().unwrap().remove(t.event);
-        }
-        if !t.events_at_root && root.pointer("/hooks").and_then(Value::as_object).is_some_and(Map::is_empty) {
-            root.as_object_mut().unwrap().remove("hooks");
-        }
+    }
+    if uninstall && agent == "claude" {
+        remove_rules(&mut root);
     } else {
-        list.push(entry(&t));
+        add_rules(&mut root, &missing).with_context(|| format!("{}: not touching it", path.display()))?;
     }
 
     // A file Distill created and emptied again is removed entirely.
@@ -295,10 +268,52 @@ pub fn install(agent: &str, uninstall: bool, force: bool) -> Result<()> {
     if uninstall {
         println!("Removed the Distill hook from {}", path.display());
     } else {
-        println!("Installed the Distill hook in {}", path.display());
-        println!("{} Check with: distill rewrite 'git status'", t.note);
+        if add_hook {
+            println!("Installed the Distill hook in {}", path.display());
+        }
+        if !missing.is_empty() {
+            println!("Added {} to your allow rules in {}:", if missing.len() == 1 { "one rule" } else { "two rules" }, path.display());
+            for m in &missing {
+                println!("  {m}");
+            }
+            println!("They cover only what Distill adds around a command: a shell option, and a program that shortens text.");
+            println!("They allow no command by themselves. Your own rules still decide about every command.");
+        }
+        println!("New Claude Code sessions will distill shell output. Check with: distill rewrite 'git status'");
     }
     Ok(())
+}
+
+fn allow_rules(root: &Value) -> Vec<String> {
+    let list = root.pointer("/permissions/allow").and_then(Value::as_array);
+    list.into_iter().flatten().filter_map(|v| v.as_str().map(String::from)).collect()
+}
+
+fn add_rules(root: &mut Value, rules: &[&str]) -> Result<()> {
+    if rules.is_empty() {
+        return Ok(());
+    }
+    let perms = root.as_object_mut().unwrap().entry("permissions").or_insert_with(|| json!({}));
+    let perms = perms.as_object_mut().context("`permissions` is not an object")?;
+    let allow = perms.entry("allow").or_insert_with(|| json!([]));
+    let allow = allow.as_array_mut().context("`permissions.allow` is not a list")?;
+    allow.extend(rules.iter().map(|r| json!(r)));
+    Ok(())
+}
+
+/// Taking an allow rule away can only lead to more questions, never fewer.
+fn remove_rules(root: &mut Value) {
+    let Some(perms) = root.get_mut("permissions").and_then(Value::as_object_mut) else { return };
+    if let Some(allow) = perms.get_mut("allow").and_then(Value::as_array_mut) {
+        let before = allow.len();
+        allow.retain(|v| !v.as_str().is_some_and(|r| HELPER_RULES.contains(&r)));
+        if allow.is_empty() && before > 0 {
+            perms.remove("allow");
+        }
+    }
+    if perms.is_empty() {
+        root.as_object_mut().unwrap().remove("permissions");
+    }
 }
 
 // ---- Mistral Vibe: `[[hooks]]` tables in ~/.vibe/hooks.toml ----
@@ -307,13 +322,6 @@ const VIBE_NAME: &str = "distill-rewrite";
 
 fn vibe_path() -> Result<PathBuf> {
     Ok(env_dir("VIBE_HOME").map_or_else(|| home_dir().context("HOME is unset").map(|h| h.join(".vibe")), Ok)?.join("hooks.toml"))
-}
-
-fn vibe_entry() -> String {
-    format!(
-        "[[hooks]]\nname = \"{VIBE_NAME}\"\ntype = \"pre_tool\"\nmatch = \"bash\"\ncommand = \"{}\"\ntimeout = 10.0\nstrict = false\n",
-        hook_cmd("vibe")
-    )
 }
 
 /// Split a TOML file into the text before the first `[[hooks]]` and one
@@ -341,91 +349,39 @@ fn vibe_is_ours(chunk: &str) -> bool {
     chunk.trim_start().starts_with("[[hooks]]") && chunk.contains(&format!("name = \"{VIBE_NAME}\""))
 }
 
-fn install_vibe(uninstall: bool, force: bool) -> Result<()> {
+fn uninstall_vibe() -> Result<()> {
     let path = vibe_path()?;
     let text = std::fs::read_to_string(&path).unwrap_or_default();
     toml::from_str::<toml::Value>(&text).with_context(|| format!("{} is not valid TOML; not touching it", path.display()))?;
     let (head, chunks) = vibe_chunks(&text);
-    let installed = chunks.iter().any(|c| vibe_is_ours(c));
-    let new = if uninstall {
-        if !installed {
-            println!("Distill hook is not installed in {}", path.display());
-            return Ok(());
-        }
-        let kept: String = chunks.into_iter().filter(|c| !vibe_is_ours(c)).collect();
-        head + &kept
-    } else {
-        if installed {
-            println!("Distill hook is already installed in {}", path.display());
-            return Ok(());
-        }
-        if chunks.iter().any(|c| c.lines().any(|l| l.trim_start().starts_with("command") && is_other_rewriter(l, "vibe"))) && !force {
-            bail!("another command-rewriting hook is installed in {}. Remove it first, or pass --force.", path.display());
-        }
-        let mut t = text.clone();
-        if !t.is_empty() && !t.ends_with('\n') {
-            t.push('\n');
-        }
-        if !t.is_empty() {
-            t.push('\n');
-        }
-        t + &vibe_entry()
-    };
+    if !chunks.iter().any(|c| vibe_is_ours(c)) {
+        println!("Distill hook is not installed in {}", path.display());
+        return Ok(());
+    }
+    let kept: String = chunks.into_iter().filter(|c| !vibe_is_ours(c)).collect();
+    let new = head + &kept;
     toml::from_str::<toml::Value>(&new).context("internal error: edited hooks.toml would not parse")?;
     write_with_backup(&path, &new, "toml")?;
-    report(uninstall, &path, "Experimental: new Vibe sessions will distill shell output.");
+    println!("Removed the Distill hook from {}", path.display());
     Ok(())
 }
 
 // ---- Google Antigravity: a plugin under ~/.gemini/config/plugins/distill ----
 
-const ANTIGRAVITY_PLUGIN: &str = r#"{
-  "name": "distill",
-  "version": "1.0.0",
-  "description": "Compress shell output for the agent; errors are always kept."
-}
-"#;
-
-fn antigravity_dir() -> Result<PathBuf> {
-    Ok(home_dir().context("HOME is unset")?.join(".gemini/config/plugins/distill"))
-}
-
-fn antigravity_hooks() -> String {
-    let v = json!({ "distill-rewrite": { "enabled": true, "PreToolUse": [
-        { "matcher": "run_command", "hooks": [ { "type": "command", "command": hook_cmd("antigravity"), "timeout": 10 } ] }
-    ] } });
-    serde_json::to_string_pretty(&v).unwrap() + "\n"
-}
-
-fn install_antigravity(uninstall: bool, _force: bool) -> Result<()> {
-    let dir = antigravity_dir()?;
+fn uninstall_antigravity() -> Result<()> {
+    let dir = home_dir().context("HOME is unset")?.join(".gemini/config/plugins/distill");
     let (plugin, hooks) = (dir.join("plugin.json"), dir.join("hooks.json"));
-    let ours = std::fs::read_to_string(&plugin).is_ok_and(|t| t.contains("\"name\": \"distill\""));
-    if uninstall {
-        if !ours {
-            println!("Distill plugin is not installed in {}", dir.display());
-            return Ok(());
-        }
-        for f in [&plugin, &hooks] {
-            if f.exists() {
-                std::fs::remove_file(f)?;
-            }
-        }
-        let _ = std::fs::remove_dir(&dir); // only if now empty
-        println!("Removed the Distill plugin from {}", dir.display());
+    if !std::fs::read_to_string(&plugin).is_ok_and(|t| t.contains("\"name\": \"distill\"")) {
+        println!("Distill plugin is not installed in {}", dir.display());
         return Ok(());
     }
-    if ours {
-        println!("Distill plugin is already installed in {}", dir.display());
-        return Ok(());
+    for f in [&plugin, &hooks] {
+        if f.exists() {
+            std::fs::remove_file(f)?;
+        }
     }
-    if dir.exists() && std::fs::read_dir(&dir)?.next().is_some() {
-        bail!("{} exists and is not Distill's plugin; not touching it", dir.display());
-    }
-    std::fs::create_dir_all(&dir)?;
-    std::fs::write(&plugin, ANTIGRAVITY_PLUGIN)?;
-    std::fs::write(&hooks, antigravity_hooks())?;
-    report(false, &dir, "Experimental: restart Antigravity to load the plugin.");
+    let _ = std::fs::remove_dir(&dir); // only if now empty
+    println!("Removed the Distill plugin from {}", dir.display());
     Ok(())
 }
 
@@ -442,13 +398,4 @@ fn write_with_backup(path: &std::path::Path, text: &str, ext: &str) -> Result<()
     std::fs::write(&tmp, text)?;
     std::fs::rename(&tmp, path)?;
     Ok(())
-}
-
-fn report(uninstall: bool, path: &std::path::Path, note: &str) {
-    if uninstall {
-        println!("Removed the Distill hook from {}", path.display());
-    } else {
-        println!("Installed the Distill hook in {}", path.display());
-        println!("{note} Check with: distill rewrite 'git status'");
-    }
 }
