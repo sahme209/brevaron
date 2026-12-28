@@ -22,4 +22,5 @@ Coming from 0.2.1 or older? Please update now. In those versions, with the hook 
 
 - Only Claude Code is supported for now. If you used Distill with another agent, run `brevaron init <agent> --uninstall`.
 - Brevaron can't see an `excludedCommands` list passed only with `--settings`. A command on such a list then runs inside the sandbox instead of outside it, and it can run there without the question you would otherwise get. It is never let out of the sandbox.
+- Claude Code itself doesn't look inside `sh -c '...'`, so a `deny` rule for `git push` doesn't stop `sh -c 'git push'`. That is the same with or without Brevaron, which leaves such commands unchanged.
 - The files named `distill-…` below are the same program under its old name, for older installers. New installs don't need them.
