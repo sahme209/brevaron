@@ -5,20 +5,24 @@ This page is for security reviewers and for teams working with sensitive data
 
 ## What Distill does
 
-Distill is a local command-line program. An AI coding agent (Claude Code,
-Codex, and experimentally Copilot, Cursor, Gemini CLI, Factory Droid, Trae,
-Mistral Vibe and Google Antigravity) calls it through a
-pre-tool hook before running a shell command. For known commands (git, test
-runners, builds, linters, installers, search, file listings), it rewrites
-`cmd` to `distill run -- 'cmd'`. Distill runs exactly that command, with no
-arguments added or removed, shortens the output, and prints the result, which
-is what the agent then reads.
+Distill is a local command-line program. Claude Code calls it through a hook
+before running a shell command. For known commands (git, test runners, builds,
+linters, installers, search, file listings) the hook adds a filter behind the
+command:
+
+```
+set -o pipefail; cargo test 2>&1 | distill pipe cargo-test
+```
+
+Claude Code checks and runs that line itself. `distill pipe` reads the output,
+shortens it and prints the result, which is what the agent then reads.
+Distill never runs a command.
 
 ## Data flow
 
 ```
-Claude Code ──(command text)──> distill hook ──(rewritten command)──> Claude Code
-Claude Code ──runs──> distill run ──runs──> /bin/sh -c cmd
+Claude Code ──(command text)──> distill hook ──(same command + filter)──> Claude Code
+Claude Code ──checks your rules, runs the command──> output ──> distill pipe
                          │
                          ├── prints shortened output ──> Claude Code ──> model provider
                          └── saves full output locally (optional, 7 days)
@@ -26,8 +30,7 @@ Claude Code ──runs──> distill run ──runs──> /bin/sh -c cmd
 
 - **Network:** none. Distill opens no sockets, makes no HTTP calls, and has no
   telemetry, update checks, or crash reporting. You can verify this in the
-  source: the only external process it starts is `/bin/sh` for the user's own
-  command.
+  source. It starts no other programs.
 - **What leaves the machine:** nothing from Distill. Claude Code sends command
   output to its model provider as it always does. Distill only makes that
   output shorter, so it reduces what is sent, but it does **not** detect or
@@ -62,35 +65,26 @@ it for a whole session, set `DISTILL_DISABLE=1`.
 
 ## Safety properties
 
-- **It can't approve or run anything on its own.** By default the hooks
-  never approve a command, so each agent's allow, ask and deny rules apply
-  exactly as before. One protocol detail: Codex rejects a rewrite unless the hook
-  answers `permissionDecision: "allow"`. In Codex that field only accepts
-  the rewritten input; Codex's own approval policy and sandbox still run on
-  the rewritten command afterwards (verified in Codex's source,
-  `codex-rs/core/src/tools/registry.rs`). For Gemini CLI, Distill answers
-  `ask_user`, so you confirm each rewritten command. Antigravity's protocol
-  needs `decision: "allow"` on every reply; there it means "don't block",
-  and Antigravity's own permission check runs afterwards.
-- **Your permission rules keep working.** Agents match their allow, ask and
-  deny rules against the command the hook hands back, so a plain rewrite
-  could slip past a `deny` on `git push` or turn an allowed command into a
-  prompt. Before rewriting, Distill reads the agent's rules and compares the
-  verdict for the original and the rewritten command; if they differ, the
-  command runs unchanged. Sources: Claude Code (managed, user, project and
-  local `settings.json`), Copilot (the same, plus VS Code
-  `chat.tools.terminal.autoApprove`), Codex (`rules/*.rules`), Cursor
-  (`cli-config.json`, `.cursor/cli.json`), Gemini CLI (`tools.exclude`,
-  `tools.allowed`, …) and Droid (`commandAllowlist`, `commandDenylist`). If
-  any of these files exists but can't be read or parsed, Distill doesn't
-  rewrite at all (fails closed). Trae, Vibe and Antigravity keep no rules in
-  files Distill can read, so there their rules see the rewritten command.
-  `distill rewrite --agent <agent> '<cmd>'` shows the decision.
-- **Approvals are opt-in.** Apart from the protocol details above, a hook
-  only ever sends an approval when you set `relay_allow_rules = true`, and
-  then only when your own allow rule matches the original command.
-- **It runs your exact command.** No flags are added, removed or changed.
-- **It wraps conservatively.** It never wraps pipelines, redirects, `;`, `&`,
+- **It can't approve or run anything.** The hook never sends a decision, and
+  `distill pipe` only reads text.
+- **Your permission rules see the original command.** It stays in the line word for
+  word, so Claude Code checks it against your allow, ask and deny rules, wherever they
+  come from. We ran real Claude Code 2.1.358 with Distill's hook off and on, with a
+  deny and an ask rule for `git push`, from five places (user settings, project
+  settings, `--settings`, and both kinds of company-managed settings), and 28
+  ways to write the command. No command that was stopped with the hook off ran with the hook on.
+  Claude Code's own limits stay the same: a rule on `git push` doesn't
+  stop `sh -c 'git push'`, with or without Distill.
+- **It adds two allow rules, for its own part only:** `Bash(set -o pipefail)` and
+  `Bash(distill pipe:*)`. `distill init claude` prints them, and `--uninstall`
+  removes them.
+- **Versions up to 0.2.1 had a hole here.** They wrapped the command in quotes, so
+  some commands got past deny and ask rules. Update, and remove any allow rule for
+  `distill run`.
+- **Only Claude Code for now.** Hooks for other agents are off until the same
+  test has been done in each of them. If an older hook is still installed there, it
+  answers "no change".
+- **It wraps conservatively.** It never wraps joined commands (`&&`, `;`), pipelines, redirects, `&`,
   subshells, command substitution, `sudo`, `eval`, multi-line scripts, shell
   functions or aliases, or commands asking for machine-readable output
   (`--json`, `--porcelain`, `-z`, `--format`, `-o json`). Servers, watchers
@@ -98,9 +92,10 @@ it for a whole session, set `DISTILL_DISABLE=1`.
   `mvn spring-boot:run`, `aws configure`, `top`) and commands that print a
   response body or source code (`curl URL`, `prettier file.js`) are left
   alone; the test suite checks a list of these.
-- **It doesn't change behavior.** The exit code, working directory,
-  environment and stdin are preserved. If Distill fails or hits an internal
-  error, the raw output is printed instead.
+- **It keeps the exit code.** The command runs in the agent's own shell, folder and
+  environment. Two things do change: error output is merged into normal output, and
+  the output is no longer a terminal. If Distill hits an internal error, it prints
+  the raw output.
 - **Errors are kept.** Lines that look like errors, warnings, failures or
   stack traces are protected from removal. The test suite checks this on
   every fixture.

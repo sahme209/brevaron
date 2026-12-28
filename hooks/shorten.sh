@@ -1,5 +1,6 @@
 #!/bin/sh
 # Before a shell command runs, asks Distill whether its output can be shortened.
+# It does nothing until the setup step has added the two rules Distill needs.
 # This never downloads anything and never approves a command.
 
 # No program yet: every command runs exactly as it was.

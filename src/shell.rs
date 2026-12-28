@@ -14,6 +14,8 @@ pub struct Analysis {
     pub words: Vec<String>,
     /// Environment assignments that prefixed the command (`FOO=1 cargo test`).
     pub env: Vec<(String, String)>,
+    /// Was there a `cd <dir> &&` in front?
+    pub chained: bool,
 }
 
 impl Analysis {
@@ -52,7 +54,7 @@ pub fn analyze(cmd: &str) -> Option<Analysis> {
     if w.is_empty() {
         return None;
     }
-    let a = Analysis { words: w, env };
+    let a = Analysis { words: w, env, chained: !prefix.is_empty() };
     if matches!(a.program(), "sudo" | "doas" | "exec" | "eval" | "source" | "." | "distill") {
         return None;
     }

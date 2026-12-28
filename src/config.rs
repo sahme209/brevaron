@@ -19,10 +19,8 @@ pub struct Config {
     /// Load `.distill/filters.toml` from the current repository. Off by
     /// default: a repository you clone should not decide what your agent sees.
     pub trust_project_filters: bool,
-    /// When one of *your own* allow rules approves the original command (and
-    /// no deny or ask rule matches it), rewrite it anyway and tell the agent
-    /// it is allowed, so allowed commands are distilled too. Off by default:
-    /// then Distill never sends an approval and leaves such commands alone.
+    /// No longer does anything; still read so that older config files load.
+    /// Distill never sends an approval.
     pub relay_allow_rules: bool,
 }
 

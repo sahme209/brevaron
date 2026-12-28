@@ -31,6 +31,11 @@ pub fn rewrite(reg: &Registry, cmd: &str) -> Option<String> {
         return None;
     }
     let a = analyze(cmd)?;
+    // A rule can name a whole joined line, such as `Bash(cd app && git push*)`.
+    // It stops matching once anything is added to that line, so leave it alone.
+    if a.chained {
+        return None;
+    }
     let filter = &reg.find(&a)?.name;
     // The name becomes part of a shell line.
     if filter.is_empty() || !filter.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_') || filter.starts_with('-') {
@@ -153,7 +158,6 @@ mod tests {
         let spellings = [
             "git status",
             "  git status  ",
-            "cd a && git status",
             "git \"status\"",
             "g'i't status",
             "\\git status",
@@ -172,7 +176,7 @@ mod tests {
             let filter = rest.strip_prefix(" 2>&1 | distill pipe ").unwrap_or_else(|| panic!("{new}"));
             assert!(reg.get(filter).is_some(), "{new}");
         }
-        assert!(seen >= 8, "only {seen} rewritten");
+        assert!(seen >= 7, "only {seen} rewritten");
     }
 
     /// Lines that could carry a second command, or that already shape their
@@ -181,7 +185,7 @@ mod tests {
     fn anything_but_a_plain_command_is_left_alone() {
         let reg = Registry::load(&crate::config::Config::default());
         for cmd in [
-            "git status; git push", "git status && git push", "git status || git push", "git status | cat",
+            "cd a && git status", "cd a && cd b && git status", "git status; git push", "git status && git push", "git status || git push", "git status | cat",
             "git status & git push", "git status\ngit push", "git status > /tmp/x", "git status $(git push)",
             "git status `git push`", "git log \"$(git push)\"", "(git status)", "{ git status; }", "git status # x",
             "git status \\", "sh -c 'git status'", "bash -c 'git push'", "env git status", "command git status",

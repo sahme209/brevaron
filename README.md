@@ -1,38 +1,26 @@
 # Distill
 
-> **Safety notice for v0.2.1 and earlier (December 28, 2026).** With the Claude
-> Code hook on, some commands can get past your own `deny` and `ask` rules. In
-> bypass permissions mode they run without a question. In normal mode a denied
-> command can turn into a question.
+> **Using v0.2.1 or older? Please update (December 28, 2026).** In those
+> versions, with the hook on, some commands could get past your own `deny` and
+> `ask` rules. We saw it with a rule on `git push` and commands such as
+> `cd app && git push`, `git "push"` and `/usr/bin/git push`.
 >
-> We saw it with a rule on `git push` and these commands: `cd app && git push`,
-> `git "push"`, `\git push`, `/usr/bin/git push` and `A="x y" git push`. It also
-> happens when the rule is given with `--settings` or `--disallowedTools`.
-> An allow rule for `distill run` allows every command behind it, so remove it
-> if you have one. Hooks for other agents work in a similar way and we have not
-> tested them, so treat them the same.
->
-> Until a fixed version is out, switch the hook off if you rely on such rules,
-> then restart your agent:
->
-> ```
-> distill init claude --uninstall
-> ```
->
-> For another agent, use its name instead of `claude`.
+> Install the new version with the line under [Install](#install), run
+> `distill init claude`, and restart Claude Code. If you have an allow rule for
+> `distill run`, remove it. If you use Distill with another agent, run
+> `distill init <agent> --uninstall`: for now only Claude Code is supported.
 
 **Lossless, error-safe output compression for AI coding agents.**
 
 By [V19](https://visionxixlabs.com/personal?utm_source=distill&utm_campaign=readme), which checks the changes AI makes to your app, asks you before they go live, and helps you roll back.
 
-AI coding agents (Claude Code, Codex, Copilot, Cursor, Gemini CLI, Droid, Trae,
-Vibe, Antigravity) read every byte a shell command
+AI coding agents such as Claude Code read every byte a shell command
 prints, and they pay for it in tokens, context window, and attention. Most of
 that output is noise: progress bars, `Compiling foo v1.2.3` ×200, 400 lines of
 `test ... ok`, the same directory prefix on every `find` result, git's
 `(use "git add <file>..." to ...)` hints.
 
-Distill sits between the agent and the shell. It runs the command, strips the
+Distill sits between the agent and the shell. Your agent runs the command as usual, and Distill strips the
 noise, **keeps every error, warning, failure and stack frame**, and saves the
 full output so the agent can pull back any part of it with one command.
 
@@ -99,9 +87,10 @@ captures, 2 hand-written in the same shape; see [fixtures/README.md](fixtures/RE
 ```mermaid
 flowchart LR
   A[Agent wants to run<br/><code>cargo test</code>] --> H{distill hook}
-  H -- "piped, redirected, compound,<br/>machine output, unknown program" --> R[Runs unchanged]
-  H -- "known command" --> W["distill run -- 'cargo test'"]
-  W --> X[Execute via /bin/sh<br/>stderr merged, exit code kept]
+  H -- "piped, redirected, joined,<br/>machine output, unknown program" --> R[Runs unchanged]
+  H -- "known command" --> W["set -o pipefail; cargo test 2>&1 | distill pipe cargo-test"]
+  W --> Q{Claude Code checks<br/>your rules on cargo test}
+  Q --> X[Claude Code runs it<br/>exit code kept]
   X --> S[(Full output saved<br/>~/.local/share/distill)]
   X --> P[Filter pipeline]
   P --> O[Distilled output + footer<br/><code>distill show &lt;id&gt;</code>]
@@ -127,19 +116,19 @@ The pipeline, in order:
    original output is shown unchanged, with no footer.
 
 Distill **never loses output because of itself**. If a filter fails, the raw
-output is printed, and the command's exit code is always passed through.
+output is printed, and the command's exit code is kept.
 
 ## What makes it different
 
 | | Distill |
 |---|---|
-| **Runs your exact command** | Distill never adds, removes or changes an argument. It only shortens what the command prints. |
+| **Runs your exact command** | Your command stays in the line word for word, and your agent runs it. Distill only reads what it prints. |
 | **Error safety** | A checked guarantee: protected lines survive every rule and budget, and CI fails if a fixture loses one. |
 | **Recall** | Every omitted span names its exact line range. `distill show <id> --lines A-B` or `--grep REGEX` fetches just that part. |
 | **Prompt overhead** | None. No instruction file is added to `CLAUDE.md`/`AGENTS.md`; the footer explains itself the moment it appears. |
-| **What it wraps** | Only plain commands it fully understands (optionally after `cd dir &&`). Never pipelines, redirects, subshells, `sudo`, shell functions/aliases (in Claude Code, `rg` is a shell function!), servers, watchers, interactive tools, or `--json`/`--porcelain`/`-z`/`--format`/`-o json` output. |
-| **Permissions** | The hooks never approve a command, so every agent's allow/ask/deny rules and sandbox apply as before. Agents check their rules against the *rewritten* command, so Distill reads those rules first and leaves a command alone whenever the rewrite would change the verdict: a `deny` on `git push` can't be dodged, and an `allow` on `pip install *` keeps running without a prompt. Rules are read for Claude Code, Codex, Copilot (incl. VS Code auto-approve), Cursor, Gemini CLI and Droid; Trae, Vibe and Antigravity keep theirs where Distill can't read them, so there the rewritten command is what their rules see. |
-| **Network** | None. No telemetry, no update checks, no proxy. The only process it starts is `/bin/sh` for your own command. |
+| **What it wraps** | Only one plain command it fully understands. Never joined commands (`cd app && cargo test`), pipelines, redirects, subshells, `sudo`, shell functions/aliases (in Claude Code, `rg` is a shell function!), servers, watchers, interactive tools, or `--json`/`--porcelain`/`-z`/`--format`/`-o json` output. |
+| **Permissions** | The hook never approves, refuses or asks. Your command stays in the line unquoted, so Claude Code checks it against your own allow, ask and deny rules, including company rules and rules given at start. Tested in Claude Code 2.1.358; see [SECURITY.md](SECURITY.md). |
+| **Network** | None. No telemetry, no update checks, no proxy. Distill starts no other programs. |
 | **Filters** | 100% declarative TOML, built-ins included: 55 filters for 171 programs. Override any built-in by name, add your own in `~/.config/distill/filters/`, test them with `distill try` and `distill bench`. |
 | **Repo trust** | Per-project filters (`.distill/filters.toml`) are opt-in, so a repository you clone can't decide what your agent sees. |
 | **Escape hatch** | `DISTILL_RAW=1 <cmd>` for one command; `DISTILL_DISABLE=1` for a whole session. |
@@ -168,34 +157,33 @@ If your terminal then can't find `distill`, add the folder it was installed in
 to your PATH (`~/.local/bin`, or `~/.cargo/bin` with Rust) and open a new one.
 `distill init` checks this first and changes nothing until it works.
 
-Hook it into your agent. Each `init` edits one config file and keeps a
-backup next to it:
+Hook it into Claude Code, then restart it:
 
 ```bash
 distill init claude
 ```
 
-| Agent | Command | File it edits | Status |
-|---|---|---|---|
-| Claude Code | `distill init claude` | `~/.claude/settings.json` | stable |
-| Codex CLI | `distill init codex` | `~/.codex/hooks.json` (or `$CODEX_HOME`) | stable |
-| GitHub Copilot (VS Code, CLI) | `distill init copilot` | `.github/hooks/distill.json` in the current repo | experimental |
-| Cursor | `distill init cursor` | `~/.cursor/hooks.json` | experimental |
-| Gemini CLI | `distill init gemini` | `~/.gemini/settings.json` | experimental |
-| Factory Droid | `distill init droid` | `~/.factory/hooks.json` (or `settings.json` if your hooks live there) | experimental |
-| Trae | `distill init trae` | `~/.trae/hooks.json` | experimental |
-| Mistral Vibe | `distill init vibe` | `~/.vibe/hooks.toml` | experimental |
-| Google Antigravity | `distill init antigravity` | plugin in `~/.gemini/config/plugins/distill/` | experimental |
+This edits `~/.claude/settings.json` and keeps a backup next to it. It adds the
+hook and two allow rules, and prints them:
 
-"Experimental" means the hook follows the agent's documented protocol and is
-covered by tests, but hasn't been tried in that agent by hand yet. With
-Gemini CLI, you'll be asked to confirm each rewritten command, because
-Distill never tells an agent to approve one.
+| Rule | Why |
+|---|---|
+| `Bash(set -o pipefail)` | Keeps your command's exit code when its output goes through Distill |
+| `Bash(distill pipe:*)` | Lets Distill shorten text. It can't run a command |
+
+Neither rule allows your own commands. Without them Claude Code would ask about
+Distill's part of the line each time, so the hook does nothing until both are
+there (except in bypass permissions mode, which doesn't ask).
 
 If another rewriting hook is installed, `init` refuses to stack on
 top of it. Two hooks rewriting the same command fight each other. Remove the
 other one first, or pass `--force`. `--print` shows the snippet without
 writing anything.
+
+**Other agents:** hooks for Codex, Copilot, Cursor, Gemini CLI, Droid, Trae, Vibe
+and Antigravity are switched off in this version. Each one comes back when we have
+shown in that agent that your rules still apply. `distill init <agent>
+--uninstall` removes a hook from an older version.
 
 Undo:
 
@@ -211,7 +199,7 @@ distill init claude --uninstall
 ```
 
 The first line adds the plugin. The second installs the program with the script
-above, after asking you. The plugin runs two small scripts on your computer:
+above, after asking you. The setup step also adds the two allow rules described above. The plugin runs two small scripts on your computer:
 [one](hooks/check.sh) tells you at the start of a session if the program is
 missing, and [one](hooks/shorten.sh) asks Distill whether a command's output can
 be shortened. They send nothing anywhere and never approve a command. Without
@@ -224,15 +212,15 @@ To remove everything, type `/distill:remove`, then `/plugin uninstall distill`.
 
 | Command | What it does |
 |---|---|
-| `distill run -- '<cmd>'` | Run a command and print distilled output (what the hook calls) |
+| `<cmd> 2>&1 \| distill pipe <filter>` | Shorten what a command prints (what the hook adds) |
 | `distill show <id> [--lines A-B] [--grep RE] [--head N] [--tail N]` | Print stored full output, or a slice of it |
-| `distill rewrite [--agent A] '<cmd>'` | Show what the hook would do with a command, which filter applies, and whether a permission rule keeps it unchanged |
+| `distill rewrite '<cmd>'` | Show what the hook would do with a command |
 | `distill gain [--days N]` | Token savings in the terminal, by filter and by project |
 | `distill report [-o file.html]` | Self-contained HTML savings report ([sample](docs/sample-report.html)) |
 | `distill filters [--check FILE]` | List filters, or validate a filter file |
 | `distill try -i out.txt [--exit N] -- '<cmd>'` | Distill saved output as if the command had printed it |
 | `distill bench <dir> [--compare DIR --label NAME]` | Benchmark a folder of fixtures, optionally against another tool's outputs; exits non-zero if an error line is lost |
-| `distill init <agent> [--uninstall] [--print]` | Install or remove the hook for `claude`, `codex`, `copilot`, `cursor`, `gemini`, `droid`, `trae`, `vibe` or `antigravity` |
+| `distill init claude [--uninstall] [--print]` | Install or remove the hook and its two allow rules |
 
 ## Built-in filters
 
@@ -267,14 +255,7 @@ min_tokens = 80               # smaller outputs pass through untouched
 max_lines = 120               # default line budget
 disabled_filters = ["ls"]     # switch built-ins off by name
 trust_project_filters = false # load .distill/filters.toml from repos
-relay_allow_rules = false     # see below
 ```
-
-`relay_allow_rules`: when one of *your own* allow rules matches the original
-command but not `distill run -- …`, Distill normally leaves that command
-alone, so it keeps running without a prompt but isn't shortened. With this on,
-Distill rewrites it and tells the agent the command is allowed, citing your
-rule. Off by default, because it means the hook sends an approval.
 
 Stored outputs live in `~/.local/share/distill/store/`, readable only by you
 (files 0600, folder 0700), and are deleted after `retention_days`. The savings
@@ -291,10 +272,10 @@ src/
   shell.rs     conservative command parser: what is safe to wrap
   filters.rs   TOML filter specs, loading, override order, matching
   engine.rs    the pipeline: normalize → protect → process → rules → budget
-  run.rs       executes the command, stores raw output, prints the result
-  hook.rs      agent hooks: one reply format per agent (9 agents)
-  permissions.rs  reads each agent's allow/ask/deny rules; skips rewrites that would change a verdict
-  init.rs      installs/uninstalls a hook in each agent's config file
+  pipe.rs      reads output on stdin, stores it, prints the short version
+  hook.rs      the Claude Code hook: adds a filter behind a command
+  permissions.rs  the two allow rules Distill needs for its own part of the line
+  init.rs      installs and removes the hook and its rules
   store.rs     recall store, retention, stats log
   gain.rs      terminal and HTML savings reports
   tokens.rs    fast token estimator
@@ -307,14 +288,14 @@ docs/          design notes, filter guide, sample report
 ## Development
 
 ```bash
-cargo test                     # 50 unit + end-to-end tests, including the fixture benchmark
+cargo test                     # unit + end-to-end tests, including the fixture benchmark
 cargo clippy --all-targets
 cargo run -- bench fixtures    # the results table above
 ```
 
 ## Roadmap
 
-- Try the experimental hooks (Copilot, Cursor, Gemini CLI, Droid, Trae, Vibe, Antigravity) in each agent by hand and mark them stable
+- Bring back hooks for other agents, one at a time, after showing in each that permission rules still apply
 - Real-output fixtures for the JVM, .NET, Ruby, PHP and infra filters (today they are tested on matching rules only)
 - Streaming mode for long-running commands (today, servers, watchers and unknown streaming commands are left alone)
 - Optional exact token counts with a real tokenizer, outside the hook's hot path

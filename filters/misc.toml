@@ -57,6 +57,6 @@ max_lines = 120
 
 [[filter]]
 name = "generic"
-description = "Fallback for `distill run` on commands without a dedicated filter"
+description = "Fallback for output without a dedicated filter"
 commands = []
 max_lines = 120

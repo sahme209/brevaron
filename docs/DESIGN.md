@@ -6,29 +6,42 @@
    it saves: the agent retries, guesses, or misses the failing test. So errors
    are protected, uncertainty means pass-through, and the full output is
    always one command away.
-2. **Never break the command.** Same exit code, same working directory, same
-   environment, same stdin. If Distill can't be sure that wrapping is
-   transparent, it doesn't wrap.
+2. **Never get in the way of a rule.** The person's allow, ask and deny rules
+   must see the original command. If Distill can't be sure of that, it leaves
+   the command alone.
 3. **Be cheap.** The hook runs before *every* shell command, so it must decide
    in milliseconds and add nothing to the prompt.
 4. **Be extensible without Rust.** Filters are data, not code.
 
 ## Key decisions
 
-### Rewrite, don't intercept
+### Add a filter behind the command
 
-Claude Code's `PreToolUse` hook can return `updatedInput`. Distill uses that to
-turn `cargo test` into `distill run -- 'cargo test'`. The alternative, post-
-processing tool results, isn't available for built-in tools, and rewriting
-keeps the whole mechanism visible: the agent and the user both see exactly
-what ran.
+Claude Code's `PreToolUse` hook can return `updatedInput`. Distill turns
+`cargo test` into:
 
-The hook never approves a command. Approving commands is not a compression
-tool's job. Codex, Copilot, Cursor and Gemini CLI have similar pre-tool hooks
-with their own JSON shapes; `hook::respond` is one pure function per agent,
-unit-tested against each shape. The only `allow` Distill ever sends is the one
-Codex requires before it will accept a rewritten input, and Codex still
-applies its own approval and sandbox to the result.
+```
+set -o pipefail; cargo test 2>&1 | distill pipe cargo-test
+```
+
+The original command stays in the line word for word, unquoted. Claude Code splits
+the line and checks each part, so its own rule check sees `cargo test`, whatever
+file or flag the rule came from. Distill doesn't read or judge anyone's rules.
+
+Versions up to 0.2.1 wrapped the command in quotes (`distill run -- '…'`) and tried
+to repeat the agent's rule check themselves. That can't be made complete:
+Claude Code understands more spellings than a copy of it would, and rules can come
+from places a hook can't see, such as command line flags. `distill run` is
+gone for a second reason: an allow rule for it allowed every command behind it.
+
+`set -o pipefail` keeps the exit code. Other ways to keep it (`$PIPESTATUS`,
+groups) make Claude Code ask every time.
+
+Distill's own two parts of the line need allow rules, which `init` adds and shows.
+`distill pipe` only reads text, so allowing it allows no command.
+
+The hook never sends a decision. Hooks for other agents are off until the same thing
+has been shown in each of them.
 
 ### Never change the command
 
@@ -48,8 +61,8 @@ notes and code frames keep one copy with a count, and every unique
 
 ### Conservative parsing (`shell.rs`)
 
-Distill accepts a command only if it is a plain word list, optionally after
-`VAR=value` assignments and `cd dir &&` prefixes. Anything else is refused:
+The hook accepts a command only if it is a plain word list, optionally after
+`VAR=value` assignments. Anything else is refused: `&&`, `||`,
 `|`, `;`, `&`, `<`, `>`, `$(…)`, backticks, braces, comments, `sudo`,
 `eval`, multi-line scripts.
 
@@ -57,10 +70,12 @@ Refusing pipelines is deliberate. When an agent writes `git log | head -20`, it
 has already chosen how to shape the output, and inserting a filter in front of
 `head` changes what `head` sees.
 
-`distill run` executes through a fresh `/bin/sh`, which doesn't have the agent
-shell's functions and aliases. In Claude Code, `rg` is a shell function that
-calls a bundled binary, and `/bin/sh -c rg` would fail. So the hook checks
-that the program is a real executable on `PATH` before wrapping.
+Joined commands are left alone for one more reason: a rule can name the whole line, as in
+`Bash(cd app && git push*)`, and it would stop matching once anything is added.
+
+The hook also checks that the program is a real executable on `PATH`. A shell
+function such as `nvm` may have to change the shell it runs in, which a pipe
+would prevent.
 
 ### Protected lines
 
