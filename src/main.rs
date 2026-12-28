@@ -148,6 +148,11 @@ fn dispatch(cmd: Cmd) -> Result<i32> {
                 eprintln!("(unchanged: no filter applies, or the command is piped/redirected/compound)");
                 return Ok(1);
             };
+            if permissions::sandbox_may_exclude(&cmd, &std::env::current_dir().unwrap_or_default()) {
+                println!("{cmd}");
+                eprintln!("(unchanged: your sandbox settings let this command run outside the sandbox)");
+                return Ok(1);
+            }
             println!("{new}");
             if !permissions::helper_rules_present() {
                 eprintln!(

@@ -40,6 +40,12 @@ groups) make Claude Code ask every time.
 Distill's own two parts of the line need allow rules, which `init` adds and shows.
 `distill pipe` only reads text, so allowing it allows no command.
 
+One setting works differently. `sandbox.excludedCommands` names commands that run
+outside Claude Code's sandbox, and it no longer matches once anything is added to the
+line. Distill looks for that list in the settings files and leaves those commands
+alone. A list passed with `--settings` is invisible to a hook. The command then stays
+inside the sandbox, which can make it fail but gives it no extra access.
+
 The hook never sends a decision. Hooks for other agents are off until the same thing
 has been shown in each of them.
 

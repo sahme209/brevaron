@@ -100,6 +100,25 @@ fn hook_waits_for_its_two_rules() {
     assert!(!hook("hook-rules", "{}", &ev("bypassPermissions")).stdout.is_empty());
 }
 
+/// A command that may run outside Claude Code's sandbox only does so while the
+/// line is exactly that command.
+#[test]
+fn hook_leaves_sandbox_exceptions_alone() {
+    let with = |list: &str| RULES.replacen('{', &format!(r#"{{"sandbox":{{"enabled":true,"excludedCommands":{list}}},"#), 1);
+    for mode in ["default", "bypassPermissions"] {
+        let ev = format!(r#"{{"permission_mode":"{mode}","tool_name":"Bash","tool_input":{{"command":"git status"}}}}"#);
+        assert!(hook("sandbox", &with(r#"["git *"]"#), &ev).stdout.is_empty(), "{mode}");
+        assert!(!hook("sandbox", &with(r#"["docker *"]"#), &ev).stdout.is_empty(), "{mode}");
+        // The same list in the project's own settings, seen from a folder below.
+        let below = home("sandbox-project").join("a/b");
+        std::fs::create_dir_all(&below).unwrap();
+        std::fs::create_dir_all(below.join("../../.claude")).unwrap();
+        std::fs::write(below.join("../../.claude/settings.local.json"), r#"{"sandbox":{"excludedCommands":["git:*"]}}"#).unwrap();
+        let ev = ev.replacen('{', &format!(r#"{{"cwd":{},"#, serde_json::json!(below)), 1);
+        assert!(hook("sandbox", RULES, &ev).stdout.is_empty(), "project, {mode}");
+    }
+}
+
 /// There is no way left to hand Distill a command.
 #[test]
 fn distill_runs_no_commands() {
@@ -339,11 +358,7 @@ fn leftover_hooks_of_other_agents_change_nothing() {
         let ev = r#"{"tool_name":"Bash","permission_mode":"bypassPermissions","tool_input":{"command":"git status"},"toolCall":{"name":"run_command","args":{"CommandLine":"git status"}}}"#;
         let o = distill(&h, &["hook", agent], Some(ev));
         assert!(o.status.success());
-        let want = match agent {
-            "cursor" => "{}",
-            "antigravity" => r#"{"decision":"allow"}"#,
-            _ => "",
-        };
+        let want = if agent == "cursor" { "{}" } else { "" };
         assert_eq!(text(&o).trim(), want, "{agent}");
     }
 }

@@ -175,6 +175,12 @@ Neither rule allows your own commands. Without them Claude Code would ask about
 Distill's part of the line each time, so the hook does nothing until both are
 there (except in bypass permissions mode, which doesn't ask).
 
+If you use Claude Code's sandbox, commands in your `excludedCommands` list are left
+alone, because Claude Code only recognises them as written. Distill can't see a list
+passed with the `--settings` flag: such a command then runs inside the sandbox, without
+the question Claude Code would ask for running it outside. Put the list in a settings
+file instead.
+
 If another rewriting hook is installed, `init` refuses to stack on
 top of it. Two hooks rewriting the same command fight each other. Remove the
 other one first, or pass `--force`. `--print` shows the snippet without

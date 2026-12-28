@@ -14,7 +14,7 @@
 //! change" (an older version of Distill may have installed it there).
 
 use crate::filters::Registry;
-use crate::permissions::helper_rules_present;
+use crate::permissions::{helper_rules_present, sandbox_may_exclude};
 use crate::shell::analyze;
 use serde_json::{json, Value};
 use std::io::Read;
@@ -98,7 +98,8 @@ pub fn run(agent: &str, reg: &Registry) -> i32 {
                 if !on_path_as_distill() || !(bypass || helper_rules_present()) {
                     return None;
                 }
-                respond(&ev, &|c| rewrite(reg, c))
+                let cwd = ev.get("cwd").and_then(Value::as_str).unwrap_or(".");
+                respond(&ev, &|c| rewrite(reg, c).filter(|_| !sandbox_may_exclude(c, std::path::Path::new(cwd))))
             });
             if let Some(v) = reply {
                 println!("{v}");
@@ -106,9 +107,8 @@ pub fn run(agent: &str, reg: &Registry) -> i32 {
         }
         // Cursor expects a JSON object even when nothing changes.
         "cursor" => println!("{{}}"),
-        // Antigravity expects a decision for every call; "allow" means "don't
-        // block", and its own permission check still follows.
-        "antigravity" => println!("{}", json!({ "decision": "allow" })),
+        // Everyone else gets no reply at all. Distill never sends a decision, not
+        // even an "allow" that an agent might read as an approval.
         _ => {}
     }
     0

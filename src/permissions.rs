@@ -10,10 +10,15 @@
 //!
 //! Distill never reads or judges anyone's other rules. It only looks for these
 //! two, and leaves commands alone while they are missing.
+//!
+//! One setting isn't a rule about parts of a line: `sandbox.excludedCommands`
+//! names commands that run outside Claude Code's sandbox, and it stops counting
+//! once anything is added to the line. Those commands are left alone.
 
 use crate::config::home_dir;
 use serde_json::Value;
-use std::path::PathBuf;
+use std::io::ErrorKind;
+use std::path::{Path, PathBuf};
 
 pub const HELPER_RULES: [&str; 2] = ["Bash(set -o pipefail)", "Bash(distill pipe:*)"];
 
@@ -39,10 +44,69 @@ pub fn has_helper_rules(settings: &Value) -> bool {
     HELPER_RULES.iter().all(|r| allow.is_some_and(|a| a.iter().any(|x| x.as_str() == Some(r))))
 }
 
+/// Settings files that can name sandbox exceptions: the user's, an
+/// administrator's, and those of every folder from `cwd` up.
+fn sandbox_settings_files(cwd: &Path) -> Vec<PathBuf> {
+    let mut files = Vec::new();
+    if let Some(user) = claude_settings() {
+        // `remote-settings.json` is Claude Code's copy of rules an organization sends.
+        files.push(user.with_file_name("remote-settings.json"));
+        files.push(user);
+    }
+    for dir in ["/etc/claude-code", "/Library/Application Support/ClaudeCode", "C:\\Program Files\\ClaudeCode"] {
+        let dir = Path::new(dir);
+        files.push(dir.join("managed-settings.json"));
+        if let Ok(entries) = std::fs::read_dir(dir.join("managed-settings.d")) {
+            files.extend(entries.flatten().map(|e| e.path()).filter(|p| p.extension().is_some_and(|x| x == "json")));
+        }
+    }
+    let project = std::env::var_os("CLAUDE_PROJECT_DIR").map(PathBuf::from);
+    for d in cwd.ancestors().chain(project.as_deref()) {
+        files.extend(["settings.json", "settings.local.json"].map(|f| d.join(".claude").join(f)));
+    }
+    files
+}
+
+/// Could one of the sandbox exceptions mean this command? A file that is there
+/// but can't be read counts as yes. A `--settings` flag can't be seen from a
+/// hook; the command then stays inside the sandbox, never outside it.
+pub fn sandbox_may_exclude(cmd: &str, cwd: &Path) -> bool {
+    sandbox_settings_files(cwd).iter().any(|f| match std::fs::read_to_string(f) {
+        Ok(t) => serde_json::from_str::<Value>(t.trim_start_matches('\u{feff}')).is_ok_and(|v| excludes(&v, cmd)),
+        Err(e) => !matches!(e.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory),
+    })
+}
+
+/// Deliberately wide: the exception's program name anywhere in the line is
+/// enough, because leaving a command alone is always safe.
+fn excludes(settings: &Value, cmd: &str) -> bool {
+    let Some(list) = settings.pointer("/sandbox/excludedCommands").and_then(Value::as_array) else { return false };
+    let cmd: String = cmd.chars().filter(|c| !matches!(c, '"' | '\'' | '\\')).collect();
+    list.iter().filter_map(Value::as_str).any(|e| {
+        let first = e.split([' ', '\t', ':']).find(|w| !w.is_empty()).unwrap_or("");
+        let name = first.rsplit('/').next().unwrap_or("");
+        first.contains(['*', '=', '$', '"', '\'', '\\']) || cmd.contains(name)
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn sandbox_exceptions_are_matched_widely() {
+        let ex = |list: &[&str], cmd: &str| excludes(&json!({"sandbox":{"excludedCommands":list}}), cmd);
+        for e in ["docker", "docker *", "docker:*", "docker ps", "/usr/bin/docker *", "*", "dock*", "* ps", "A=1 docker *"] {
+            assert!(ex(&["git *", e], "docker ps"), "{e}");
+        }
+        for c in ["/usr/bin/docker ps", "A=1 docker ps", "d\"ock\"er ps", "\\docker ps", "env docker ps"] {
+            assert!(ex(&["docker *"], c), "{c}");
+        }
+        assert!(!ex(&["docker *", "git:*"], "cargo test"));
+        assert!(!ex(&[], "cargo test"));
+        assert!(!excludes(&json!({"sandbox":{"enabled":true}}), "cargo test"));
+    }
 
     #[test]
     fn both_rules_are_needed() {
