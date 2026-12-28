@@ -226,13 +226,18 @@ fn init_patches_and_unpatches_settings() {
     assert!(!o.status.success(), "refuses to stack on top of another rewriter");
 
     std::fs::write(&settings, r#"{"theme":"dark"}"#).unwrap();
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::set_permissions(&settings, std::fs::Permissions::from_mode(0o600)).unwrap();
+    let mode = || std::fs::metadata(&settings).unwrap().permissions().mode() & 0o777;
     assert!(run(&["init", "claude"]).status.success());
+    assert_eq!(mode(), 0o600, "a private settings file stays private");
     let v: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&settings).unwrap()).unwrap();
     assert_eq!(v["theme"], "dark");
     assert_eq!(v["hooks"]["PreToolUse"][0]["hooks"][0]["command"], "distill hook claude");
     assert_eq!(v["permissions"], serde_json::json!({"allow": ["Bash(set -o pipefail)", "Bash(distill pipe:*)"]}));
 
     assert!(run(&["init", "claude", "--uninstall"]).status.success());
+    assert_eq!(mode(), 0o600);
     let v: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&settings).unwrap()).unwrap();
     assert_eq!(v, serde_json::json!({"theme": "dark"}));
 

@@ -263,7 +263,7 @@ pub fn install(agent: &str, uninstall: bool, force: bool, rules_only: bool) -> R
     }
     let text = serde_json::to_string_pretty(&root)? + "\n";
     let tmp = path.with_extension("json.distill-tmp");
-    std::fs::write(&tmp, text)?;
+    write_private(&tmp, path, &text)?;
     std::fs::rename(&tmp, path)?;
     if uninstall {
         println!("Removed the Distill hook from {}", path.display());
@@ -385,6 +385,20 @@ fn uninstall_antigravity() -> Result<()> {
     Ok(())
 }
 
+/// Write `tmp`, which replaces `original` next, with the same permissions. A
+/// settings file can hold keys, so one only its owner may read must stay so.
+fn write_private(tmp: &std::path::Path, original: &std::path::Path, text: &str) -> Result<()> {
+    use std::io::Write;
+    use std::os::unix::fs::OpenOptionsExt;
+    let _ = std::fs::remove_file(tmp); // one left behind would keep its own permissions
+    let mut file = std::fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(tmp)?;
+    file.write_all(text.as_bytes())?;
+    if let Ok(meta) = std::fs::metadata(original) {
+        file.set_permissions(meta.permissions())?;
+    }
+    Ok(())
+}
+
 fn write_with_backup(path: &std::path::Path, text: &str, ext: &str) -> Result<()> {
     if path.exists() {
         let backup = path.with_extension(format!("{ext}.distill-backup"));
@@ -395,7 +409,7 @@ fn write_with_backup(path: &std::path::Path, text: &str, ext: &str) -> Result<()
         std::fs::create_dir_all(dir)?;
     }
     let tmp = path.with_extension(format!("{ext}.distill-tmp"));
-    std::fs::write(&tmp, text)?;
+    write_private(&tmp, path, text)?;
     std::fs::rename(&tmp, path)?;
     Ok(())
 }
