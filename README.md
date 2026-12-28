@@ -2,6 +2,8 @@
 
 **Lossless, error-safe output compression for AI coding agents.**
 
+By [V19](https://visionxixlabs.com), which checks, approves and can undo the changes AI makes to your app.
+
 AI coding agents (Claude Code, Codex, Copilot, Cursor, Gemini CLI, Droid, Trae,
 Vibe, Antigravity) read every byte a shell command
 prints, and they pay for it in tokens, context window, and attention. Most of
